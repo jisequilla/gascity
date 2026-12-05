@@ -214,6 +214,10 @@ type hookClaimOptions struct {
 	// fence did not read the row, which turns the seat checks of the
 	// fresh-claim tier off (hookClaimSeatLeaves).
 	PoolSeat hookPoolSeat
+	// FailHalts is [workflows] fail_halts: a claimed workflow step that needs a
+	// step whose terminal outcome halts its dependents is closed skipped
+	// instead of handed to the worker (haltClaimedHookBead).
+	FailHalts bool
 }
 
 // continuationPinAssignee returns the identity a continuation sibling is pinned
@@ -405,6 +409,10 @@ type hookClaimOps struct {
 	// its result is written. Nil — the default — announces nothing; only
 	// claimHookWork installs it. Best-effort.
 	AnnounceBeadEvents func()
+	// HaltClaimed applies the fail-halts rule to a bead this invocation just
+	// claimed, returning the halting step's ID and whether the bead was
+	// halted. Only consulted when hookClaimOptions.FailHalts is set.
+	HaltClaimed hookHaltClaimedFunc
 }
 
 type (
@@ -770,6 +778,9 @@ func (ops *hookClaimOps) applyDefaults() {
 	if ops.EmitWorkStartedUnrecorded == nil {
 		ops.EmitWorkStartedUnrecorded = emitWorkStartedUnrecorded
 	}
+	if ops.HaltClaimed == nil {
+		ops.HaltClaimed = hookHaltClaimedWithBdStore
+	}
 	if ops.Now == nil {
 		ops.Now = time.Now
 	}
@@ -1061,8 +1072,10 @@ func claimFirstReadyHookAssignment(candidates []beads.Bead, opts hookClaimOption
 		claimed = mergeHookClaimCandidateMetadata(candidate, claimed)
 		// The race window: the workflow can stop between the pre-claim check
 		// and the CAS landing. Re-check the claim just won rather than hand the
-		// worker a step under a root that settled in between.
-		if hookClaimWorkflowStop(ctx, claimed, claimed.Assignee, opts, ops, dir, stderr) {
+		// worker a step under a root that settled in between. A step whose
+		// needs include a failed step is halted here too (fail_halts).
+		if hookClaimWorkflowStop(ctx, claimed, claimed.Assignee, opts, ops, dir, stderr) ||
+			haltClaimedHookBead(ctx, claimed, opts, ops, dir, stderr) {
 			continue
 		}
 		result := hookClaimJSONResult{
@@ -1251,7 +1264,8 @@ func claimFirstEligibleHookCandidate(candidates []beads.Bead, opts hookClaimOpti
 		}
 		claimed = mergeHookClaimCandidateMetadata(candidate, claimed)
 		// Re-check across the CAS, as the ready tier does.
-		if hookClaimWorkflowStop(ctx, claimed, claimed.Assignee, opts, ops, dir, stderr) {
+		if hookClaimWorkflowStop(ctx, claimed, claimed.Assignee, opts, ops, dir, stderr) ||
+			haltClaimedHookBead(ctx, claimed, opts, ops, dir, stderr) {
 			continue
 		}
 		result := hookClaimJSONResult{
