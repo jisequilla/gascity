@@ -23,6 +23,7 @@ import (
 	"github.com/gastownhall/gascity/internal/events"
 	"github.com/gastownhall/gascity/internal/executionevent"
 	"github.com/gastownhall/gascity/internal/git"
+	"github.com/gastownhall/gascity/internal/graphv2"
 	"github.com/gastownhall/gascity/internal/molecule"
 	"github.com/gastownhall/gascity/internal/opjournal"
 	"github.com/gastownhall/gascity/internal/pathutil"
@@ -2394,14 +2395,14 @@ func hookRetireIfInputSettled(candidate beads.Bead, opts hookClaimOptions, ops h
 
 // workflowInputDone resolves candidate to its workflow root (through
 // gc.root_bead_id, or itself when it is a root that carries
-// gc.input_convoy_id) and reports the state of the root's input convoy. The
-// input is complete when every member the convoy tracks is terminal, or
-// non-terminal but handed off to an assignee outside identityCandidates (no
-// longer ours to wait on); a member that is still unassigned, or still
-// assigned to one of identityCandidates, keeps it pending. A root with no
-// input convoy, or a convoy with no resolvable members, is never complete. For
-// a live graph.v2 root, input that prove proves absent — the convoy itself, or
-// every member it tracks — is purged.
+// gc.input_convoy_id) and reports the state of the root's launch convoy (see
+// workflowRetirementConvoyID). The input is complete when every member the
+// convoy tracks is terminal, or non-terminal but handed off to an assignee
+// outside identityCandidates (no longer ours to wait on); a member that is
+// still unassigned, or still assigned to one of identityCandidates, keeps it
+// pending. A root with no input convoy, or a convoy with no resolvable
+// members, is never complete. For a live graph.v2 root, input that prove proves
+// absent — the convoy itself, or every member it tracks — is purged.
 func workflowInputDone(ctx context.Context, store beads.WorkStore, candidate beads.Bead, identityCandidates []string, prove workflowInputAbsenceProver) (workflowInputVerdict, error) {
 	return workflowInputDoneAcross(ctx, store, store, candidate, identityCandidates, prove)
 }
@@ -2423,6 +2424,18 @@ func workflowRootIDForInputCheck(candidate beads.Bead) string {
 	return ""
 }
 
+// workflowRetirementConvoyID is the convoy whose members decide whether root's
+// workflow is done: the launch convoy recorded in gc.var.convoy_id, else the
+// root's gc.input_convoy_id. A pack may repoint gc.input_convoy_id at the
+// convoy it drains; the launch convoy is never rewritten and tracks the source
+// work, so retirement keeps waiting until that work is terminal.
+func workflowRetirementConvoyID(root beads.Bead) string {
+	if launchID := strings.TrimSpace(root.Metadata[beadmeta.FormulaVarPrefix+graphv2.ConvoyIDVar]); launchID != "" {
+		return launchID
+	}
+	return strings.TrimSpace(root.Metadata[beadmeta.InputConvoyIDMetadataKey])
+}
+
 // workflowInputDoneAcross is workflowInputDone with the workflow's two halves
 // read from their own stores: the root and its steps from graph, the input
 // convoy and its members from work. On a single-store city both are the same
@@ -2441,7 +2454,7 @@ func workflowInputDoneAcross(ctx context.Context, graph beads.Store, work beads.
 		}
 	}
 	pending := workflowInputVerdict{RootID: rootID, State: workflowInputPending}
-	convoyID := strings.TrimSpace(root.Metadata[beadmeta.InputConvoyIDMetadataKey])
+	convoyID := workflowRetirementConvoyID(root)
 	if convoyID == "" {
 		return pending, nil
 	}

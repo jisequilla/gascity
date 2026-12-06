@@ -18,6 +18,7 @@ import (
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/convoy"
 	"github.com/gastownhall/gascity/internal/fsys"
+	"github.com/gastownhall/gascity/internal/graphv2"
 	"github.com/gastownhall/gascity/internal/sourceworkflow"
 	"github.com/gastownhall/gascity/internal/suspensionstate"
 )
@@ -1211,5 +1212,26 @@ func TestDoHookClaimKeepsCandidateWhenPurgeRetirementWriteFails(t *testing.T) {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr = %q, want it to name %q", stderr, want)
 		}
+	}
+}
+
+// A launch convoy that is proven absent is purged input: retirement reads the
+// launch convoy id, so the missing id it reports is the launch convoy.
+func TestWorkflowInputVerdictPurgedWhenLaunchConvoyProvenAbsent(t *testing.T) {
+	store := beads.NewMemStore()
+	w := seedPurgedInputWorkflow(t, store, "input-convoy-still-listed")
+	const launchID = "launch-convoy-gone"
+	if err := store.SetMetadata(w.root.ID, beadmeta.FormulaVarPrefix+graphv2.ConvoyIDVar, launchID); err != nil {
+		t.Fatalf("stamp launch convoy: %v", err)
+	}
+	root, _ := store.Get(w.root.ID)
+	prover := &recordingProver{absent: map[string]bool{launchID: true}}
+
+	verdict, err := workflowInputDone(context.Background(), beadstest.Work(store), root, nil, prover.prove)
+	if err != nil {
+		t.Fatalf("workflowInputDone: %v", err)
+	}
+	if verdict.State != workflowInputPurged || !slices.Equal(verdict.MissingIDs, []string{launchID}) {
+		t.Fatalf("verdict = %+v, want purged with missing %q", verdict, launchID)
 	}
 }

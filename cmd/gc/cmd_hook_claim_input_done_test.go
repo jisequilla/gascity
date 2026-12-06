@@ -12,6 +12,7 @@ import (
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/beads/beadstest"
 	"github.com/gastownhall/gascity/internal/convoy"
+	"github.com/gastownhall/gascity/internal/graphv2"
 )
 
 // seedDoneWorkflow builds a store holding a workflow root whose input convoy
@@ -552,5 +553,141 @@ func TestSkipDoneWorkflowPreservesRecordedOutcomesAndExistingMetadata(t *testing
 	}
 	if got, _ := store.Get(root.ID); got.Metadata[beadmeta.InputConvoyIDMetadataKey] == "" {
 		t.Errorf("the root's input convoy id was clobbered by the skip close")
+	}
+}
+
+// launchConvoyKey is the root metadata key holding the launch convoy id.
+const launchConvoyKey = beadmeta.FormulaVarPrefix + graphv2.ConvoyIDVar
+
+// seedLaunchConvoy creates a convoy tracking one source bead in the given
+// state and stamps its id on root as gc.var.convoy_id, as a build launch does.
+// It returns the launch convoy and the source bead.
+func seedLaunchConvoy(t *testing.T, store *beads.MemStore, root beads.Bead, sourceStatus, sourceAssignee string) (beads.Bead, beads.Bead) {
+	t.Helper()
+	source, err := store.Create(beads.Bead{Title: "source bead"})
+	if err != nil {
+		t.Fatalf("create source: %v", err)
+	}
+	switch {
+	case sourceStatus == "closed":
+		if err := store.Close(source.ID); err != nil {
+			t.Fatalf("close source: %v", err)
+		}
+	case sourceAssignee != "":
+		if err := store.Update(source.ID, beads.UpdateOpts{Status: strPtr("open"), Assignee: strPtr(sourceAssignee)}); err != nil {
+			t.Fatalf("assign source: %v", err)
+		}
+	}
+	launch, err := store.Create(beads.Bead{Title: "launch convoy", Type: "convoy"})
+	if err != nil {
+		t.Fatalf("create launch convoy: %v", err)
+	}
+	if err := convoy.TrackItemIn(convoy.MemberClasses{Convoy: beadstest.Work(store)}, launch.ID, source.ID); err != nil {
+		t.Fatalf("track source: %v", err)
+	}
+	if err := store.SetMetadata(root.ID, launchConvoyKey, launch.ID); err != nil {
+		t.Fatalf("stamp launch convoy: %v", err)
+	}
+	return launch, source
+}
+
+// A repointed build root: gc.input_convoy_id names the settled implementation
+// convoy, gc.var.convoy_id names the launch convoy whose source bead is open.
+// The root stays pending, so summary, review, finish and publish still run.
+func TestWorkflowInputDoneRepointedBuildStaysPendingOnLaunchConvoy(t *testing.T) {
+	store, root, step := seedDoneWorkflow(t, "closed")
+	seedLaunchConvoy(t, store, root, "open", "")
+	root, _ = store.Get(root.ID)
+
+	for name, candidate := range map[string]beads.Bead{"root": root, "step": step} {
+		_, done, err := workflowInputCompleteIn(store, candidate, nil)
+		if err != nil {
+			t.Fatalf("%s: workflowInputDone: %v", name, err)
+		}
+		if done {
+			t.Errorf("%s: input complete, want pending while the launch convoy's source bead is open", name)
+		}
+	}
+}
+
+// Once the launch convoy's members are terminal the root retires, whether or
+// not the input convoy was repointed.
+func TestWorkflowInputDoneLaunchConvoyTerminalRetires(t *testing.T) {
+	for _, tc := range []struct{ name, implStatus string }{
+		{"repointed", "closed"},
+		{"not repointed", "open"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, root, _ := seedDoneWorkflow(t, tc.implStatus)
+			seedLaunchConvoy(t, store, root, "closed", "")
+			root, _ = store.Get(root.ID)
+
+			_, done, err := workflowInputCompleteIn(store, root, nil)
+			if err != nil {
+				t.Fatalf("workflowInputDone: %v", err)
+			}
+			if !done {
+				t.Fatal("input pending, want complete when the launch convoy's members are terminal")
+			}
+		})
+	}
+}
+
+// A root with no gc.var.convoy_id resolves gc.input_convoy_id, for the
+// complete and the pending case.
+func TestWorkflowInputDoneFallsBackToInputConvoy(t *testing.T) {
+	for _, tc := range []struct {
+		memberStatus string
+		wantDone     bool
+	}{{"closed", true}, {"open", false}} {
+		store, root, _ := seedDoneWorkflow(t, tc.memberStatus)
+		if root.Metadata[launchConvoyKey] != "" {
+			t.Fatalf("seed root unexpectedly carries %s", launchConvoyKey)
+		}
+		_, done, err := workflowInputCompleteIn(store, root, nil)
+		if err != nil {
+			t.Fatalf("member %s: %v", tc.memberStatus, err)
+		}
+		if done != tc.wantDone {
+			t.Errorf("member %s: done = %v, want %v", tc.memberStatus, done, tc.wantDone)
+		}
+	}
+}
+
+// A root whose gc.var.convoy_id equals gc.input_convoy_id behaves as before.
+func TestWorkflowInputDoneEqualIDsUnchanged(t *testing.T) {
+	for _, tc := range []struct {
+		memberStatus string
+		wantDone     bool
+	}{{"closed", true}, {"open", false}} {
+		store, root, _ := seedDoneWorkflow(t, tc.memberStatus)
+		if err := store.SetMetadata(root.ID, launchConvoyKey, root.Metadata[beadmeta.InputConvoyIDMetadataKey]); err != nil {
+			t.Fatalf("stamp: %v", err)
+		}
+		root, _ = store.Get(root.ID)
+		_, done, err := workflowInputCompleteIn(store, root, nil)
+		if err != nil {
+			t.Fatalf("member %s: %v", tc.memberStatus, err)
+		}
+		if done != tc.wantDone {
+			t.Errorf("member %s: done = %v, want %v", tc.memberStatus, done, tc.wantDone)
+		}
+	}
+}
+
+// A source bead on the launch convoy that is assigned outside the claimant's
+// identities is handed off (workflowInputMembersSettled), so the launch convoy
+// settles.
+func TestWorkflowInputDoneSourceBeadAssignedElsewhere(t *testing.T) {
+	store, root, _ := seedDoneWorkflow(t, "closed")
+	seedLaunchConvoy(t, store, root, "open", "someone/else")
+	root, _ = store.Get(root.ID)
+
+	_, done, err := workflowInputCompleteIn(store, root, []string{"rig/worker"})
+	if err != nil {
+		t.Fatalf("workflowInputDone: %v", err)
+	}
+	if !done {
+		t.Fatal("a source bead handed off to an assignee outside the claimant's identities must settle the launch convoy (workflowInputMembersSettled)")
 	}
 }
