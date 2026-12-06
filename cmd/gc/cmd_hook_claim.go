@@ -2490,7 +2490,7 @@ func workflowInputDoneAcross(ctx context.Context, graph beads.Store, work beads.
 	if missing := unresolvedMemberIDs(members); purgeable && len(missing) == len(members) {
 		return purgedIfProven(ctx, pending, append([]workflowInputReader{work}, graphLeg...), missing, prove)
 	}
-	settled, err := workflowInputMembersSettled(members, identityCandidates, !workflowHasLaunchConvoy(root), func() ([]string, error) {
+	settled, err := workflowInputMembersSettled(members, identityCandidates, !workflowRepointedToLaunchConvoy(root), func() ([]string, error) {
 		return workflowStepAssignees(graph, rootID)
 	})
 	if err != nil || !settled {
@@ -2499,17 +2499,21 @@ func workflowInputDoneAcross(ctx context.Context, graph beads.Store, work beads.
 	return workflowInputVerdict{RootID: rootID, State: workflowInputComplete}, nil
 }
 
-// workflowHasLaunchConvoy reports whether root records the convoy it was
-// launched for in gc.var.convoy_id.
-func workflowHasLaunchConvoy(root beads.Bead) bool {
-	return strings.TrimSpace(root.Metadata[beadmeta.FormulaVarPrefix+graphv2.ConvoyIDVar]) != ""
+// workflowRepointedToLaunchConvoy reports whether root records a launch
+// convoy in gc.var.convoy_id that differs from its gc.input_convoy_id: the
+// input convoy was repointed after launch, so the launch convoy's source work
+// is the only record of whether the job is done.
+func workflowRepointedToLaunchConvoy(root beads.Bead) bool {
+	launchID := strings.TrimSpace(root.Metadata[beadmeta.FormulaVarPrefix+graphv2.ConvoyIDVar])
+	return launchID != "" && launchID != strings.TrimSpace(root.Metadata[beadmeta.InputConvoyIDMetadataKey])
 }
 
 // workflowInputMembersSettled reports whether every one of members is
 // terminal or, when handoffSettles is set, non-terminal but handed off to an
 // assignee outside identityCandidates that is not one of the workflow's own
-// seats. Without handoffSettles (a launch convoy, whose source work must be
-// terminal whoever owns it) every non-terminal member keeps the input pending.
+// seats. Without handoffSettles (a repointed launch convoy, whose source
+// work must be terminal whoever owns it) every non-terminal member keeps the
+// input pending.
 // seats lists those seats, and is read at most once, only for a member that
 // needs it.
 func workflowInputMembersSettled(members []beads.Bead, identityCandidates []string, handoffSettles bool, seats func() ([]string, error)) (bool, error) {

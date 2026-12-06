@@ -673,10 +673,27 @@ func TestWorkflowInputDoneEqualIDsUnchanged(t *testing.T) {
 	}
 }
 
-// A build root does not retire while its launch convoy's source bead is open,
-// whoever it is assigned to: handing the source bead to another lane does not
-// settle the launch convoy. A source bead closed while assigned elsewhere is
-// terminal, so the root retires.
+// A root whose gc.var.convoy_id equals gc.input_convoy_id keeps the handoff
+// rule: a member handed to another lane settles the input, as before.
+func TestWorkflowInputDoneEqualIDsHandedOffRetires(t *testing.T) {
+	store, root, _ := seedDoneWorkflow(t, "handed_off")
+	if err := store.SetMetadata(root.ID, launchConvoyKey, root.Metadata[beadmeta.InputConvoyIDMetadataKey]); err != nil {
+		t.Fatalf("stamp: %v", err)
+	}
+	root, _ = store.Get(root.ID)
+	_, done, err := workflowInputCompleteIn(store, root, []string{"rig/worker"})
+	if err != nil {
+		t.Fatalf("workflowInputDone: %v", err)
+	}
+	if !done {
+		t.Fatal("input pending, want complete for a member handed off under equal convoy ids")
+	}
+}
+
+// A repointed build root does not retire while its launch convoy's source
+// bead is open, whoever it is assigned to: handing the source bead to another
+// lane does not settle the launch convoy. A source bead closed while assigned
+// elsewhere is terminal, so the root retires.
 func TestWorkflowInputDoneLaunchConvoySourceBead(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
