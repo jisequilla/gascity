@@ -673,19 +673,34 @@ func TestWorkflowInputDoneEqualIDsUnchanged(t *testing.T) {
 	}
 }
 
-// A source bead on the launch convoy that is assigned outside the claimant's
-// identities is handed off (workflowInputMembersSettled), so the launch convoy
-// settles.
-func TestWorkflowInputDoneSourceBeadAssignedElsewhere(t *testing.T) {
-	store, root, _ := seedDoneWorkflow(t, "closed")
-	seedLaunchConvoy(t, store, root, "open", "someone/else")
-	root, _ = store.Get(root.ID)
+// A build root does not retire while its launch convoy's source bead is open,
+// whoever it is assigned to: handing the source bead to another lane does not
+// settle the launch convoy. A source bead closed while assigned elsewhere is
+// terminal, so the root retires.
+func TestWorkflowInputDoneLaunchConvoySourceBead(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   string
+		assignee string
+		wantDone bool
+	}{
+		{"open assigned elsewhere", "open", "someone/else", false},
+		{"open unassigned", "open", "", false},
+		{"open assigned to claimant", "open", "rig/worker", false},
+		{"closed", "closed", "someone/else", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, root, _ := seedDoneWorkflow(t, "closed")
+			seedLaunchConvoy(t, store, root, tc.status, tc.assignee)
+			root, _ = store.Get(root.ID)
 
-	_, done, err := workflowInputCompleteIn(store, root, []string{"rig/worker"})
-	if err != nil {
-		t.Fatalf("workflowInputDone: %v", err)
-	}
-	if !done {
-		t.Fatal("a source bead handed off to an assignee outside the claimant's identities must settle the launch convoy (workflowInputMembersSettled)")
+			_, done, err := workflowInputCompleteIn(store, root, []string{"rig/worker"})
+			if err != nil {
+				t.Fatalf("workflowInputDone: %v", err)
+			}
+			if done != tc.wantDone {
+				t.Fatalf("done = %v, want %v", done, tc.wantDone)
+			}
+		})
 	}
 }
