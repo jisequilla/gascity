@@ -247,6 +247,9 @@ func ProcessControl(store beads.GraphStore, bead beads.Bead, opts ProcessOptions
 	if root.ID != "" {
 		opts.gateRoot = &root
 	}
+	if result, halted, err := haltControl(store, bead, opts); halted || err != nil {
+		return result, err
+	}
 
 	switch bead.Metadata[beadmeta.KindMetadataKey] {
 	case beadmeta.KindRetry:
@@ -1170,6 +1173,7 @@ func processWorkflowFinalize(store beads.GraphStore, bead beads.Bead, opts Proce
 		return ControlResult{}, fmt.Errorf("%s: missing gc.root_bead_id", bead.ID)
 	}
 
+	failHalts := opts.failHalts()
 	outcome, err := resolveFinalizeOutcome(store, bead, opts)
 	if err != nil {
 		if errors.Is(err, errFinalizePending) {
@@ -1204,6 +1208,7 @@ func processWorkflowFinalize(store beads.GraphStore, bead beads.Bead, opts Proce
 	// request that spawned a rig-scope mol-adopt-pr-v2 workflow) don't accumulate
 	// as orphans. Failures intentionally leave parent sources open so a human
 	// can investigate via list - the bead IS the audit handle.
+	var rootStamp map[string]string
 	switch outcome {
 	case beadmeta.OutcomePass:
 		if err := preflightSourceBeadChain(store, rootID, opts); err != nil {
@@ -1228,8 +1233,15 @@ func processWorkflowFinalize(store beads.GraphStore, bead beads.Bead, opts Proce
 		// PASS arm clears all three as it closes the parent
 		// (propagateSourceBeadTerminalMetadata) so a succeeded parent never
 		// carries the failure it superseded.
-		if err := annotateSourceBeadFailure(store, root, resolveFinalizeFailureDiagnostics(store, bead, opts), opts); err != nil {
+		diagnostics := resolveFinalizeFailureDiagnostics(store, bead, opts)
+		if err := annotateSourceBeadFailure(store, root, diagnostics, opts); err != nil {
 			return ControlResult{}, recordWorkflowFinalizeError(store, bead, fmt.Errorf("%s: marking failed source bead: %w", rootID, err))
+		}
+		// [workflows] fail_halts: name the failed step on the root too. Under
+		// the switch the root can fail over a step that is no blocker of the
+		// finalizer, so nothing else on the root would say why.
+		if failHalts {
+			rootStamp = diagnostics
 		}
 	}
 	// Close the root BEFORE the finalize bead. If the root close fails and
@@ -1237,7 +1249,7 @@ func processWorkflowFinalize(store beads.GraphStore, bead beads.Bead, opts Proce
 	// next serve cycle will retry. Source-chain propagation is preflighted first
 	// so retryable scan failures keep the root live for singleton scans, but
 	// source beads are not mutated until the root is durably closed.
-	outcome, err = completeWorkflowRoot(store, bead, rootID, outcome, opts)
+	outcome, err = completeWorkflowRoot(store, bead, rootID, outcome, rootStamp, opts)
 	if err != nil {
 		return ControlResult{}, recordWorkflowFinalizeError(store, bead, err)
 	}
@@ -1314,8 +1326,8 @@ func processWorkflowFinalize(store beads.GraphStore, bead beads.Bead, opts Proce
 // root's diagnosis is stamped on its still-open source here. The finalizer
 // closes last, so a stamp that fails leaves it open, and the retry reads the
 // quarantine up front and takes the fail branch.
-func completeWorkflowRoot(store beads.GraphStore, finalizer beads.Bead, rootID, outcome string, opts ProcessOptions) (string, error) {
-	err := closeWorkflowRoot(store, rootID, outcome)
+func completeWorkflowRoot(store beads.GraphStore, finalizer beads.Bead, rootID, outcome string, stamp map[string]string, opts ProcessOptions) (string, error) {
+	err := closeWorkflowRootStamped(store, rootID, outcome, stamp)
 	switch {
 	case err == nil:
 		return outcome, nil
@@ -2192,6 +2204,12 @@ func setOutcomeAndClose(store beads.GraphStore, beadID, outcome string) error {
 // close a read (call_budget_test.go) and reach retry and ralph logical beads,
 // which keep their own terminal semantics.
 func closeWorkflowRoot(store beads.GraphStore, rootID, outcome string) error {
+	return closeWorkflowRootStamped(store, rootID, outcome, nil)
+}
+
+// closeWorkflowRootStamped is closeWorkflowRoot that also writes stamp onto
+// the root in the closing update.
+func closeWorkflowRootStamped(store beads.GraphStore, rootID, outcome string, stamp map[string]string) error {
 	if outcome == beadmeta.OutcomePass {
 		current, err := store.Get(rootID)
 		if err != nil && !errors.Is(err, beads.ErrNotFound) {
@@ -2201,7 +2219,11 @@ func closeWorkflowRoot(store beads.GraphStore, rootID, outcome string) error {
 			return fmt.Errorf("%w: refusing pass on %s", errRootQuarantined, rootID)
 		}
 	}
-	return setOutcomeAndClose(store, rootID, outcome)
+	metadata := map[string]string{beadmeta.OutcomeMetadataKey: outcome}
+	for key, value := range stamp {
+		metadata[key] = value
+	}
+	return updateMetadataAndClose(store, rootID, metadata)
 }
 
 // ReconcileClosedScopeMember re-reads a just-closed bead and delegates to
@@ -2412,16 +2434,19 @@ func resolveBlockedOutcome(store beads.GraphStore, beadID string) (string, error
 // terminalAbortScopeFailureMember returns the direct member whose terminal
 // gc.on_fail=abort_scope failure fails the whole workflow, so callers can both
 // decide the outcome and name the culprit in the domain parent's failure stamp.
+// With [workflows] fail_halts any member whose terminal outcome is fail counts,
+// abort_scope or not (terminalStepFailure).
 func terminalAbortScopeFailureMember(store beads.GraphStore, rootID, finalizerID string, opts ProcessOptions) (beads.Bead, bool, error) {
 	all, err := rootViewMembers(store, rootID, opts)
 	if err != nil {
 		return beads.Bead{}, false, err
 	}
+	failHalts := opts.failHalts()
 	for _, candidate := range all {
 		if candidate.ID == finalizerID {
 			continue
 		}
-		if terminalAbortScopeFailure(candidate) && !supersededRalphBodyMember(candidate, all) {
+		if !supersededRalphBodyMember(candidate, all) && (terminalAbortScopeFailure(candidate) || (failHalts && terminalStepFailure(candidate))) {
 			return candidate, true, nil
 		}
 	}
