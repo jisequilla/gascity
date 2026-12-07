@@ -567,14 +567,14 @@ func seedLaunchConvoy(t *testing.T, store *beads.MemStore, root beads.Bead, sour
 	if err != nil {
 		t.Fatalf("create source: %v", err)
 	}
-	switch {
-	case sourceStatus == "closed":
-		if err := store.Close(source.ID); err != nil {
-			t.Fatalf("close source: %v", err)
-		}
-	case sourceAssignee != "":
+	if sourceAssignee != "" {
 		if err := store.Update(source.ID, beads.UpdateOpts{Status: strPtr("open"), Assignee: strPtr(sourceAssignee)}); err != nil {
 			t.Fatalf("assign source: %v", err)
+		}
+	}
+	if sourceStatus == "closed" {
+		if err := store.Close(source.ID); err != nil {
+			t.Fatalf("close source: %v", err)
 		}
 	}
 	launch, err := store.Create(beads.Bead{Title: "launch convoy", Type: "convoy"})
@@ -613,7 +613,7 @@ func TestWorkflowInputDoneRepointedBuildStaysPendingOnLaunchConvoy(t *testing.T)
 func TestWorkflowInputDoneLaunchConvoyTerminalRetires(t *testing.T) {
 	for _, tc := range []struct{ name, implStatus string }{
 		{"repointed", "closed"},
-		{"not repointed", "open"},
+		{"repointed, implementation convoy open", "open"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, root, _ := seedDoneWorkflow(t, tc.implStatus)
@@ -628,6 +628,27 @@ func TestWorkflowInputDoneLaunchConvoyTerminalRetires(t *testing.T) {
 				t.Fatal("input pending, want complete when the launch convoy's members are terminal")
 			}
 		})
+	}
+}
+
+// A root whose gc.var.convoy_id is a formula's own variable, with no
+// gc.input_convoy_id, has no input convoy: it stays pending for the root and
+// for its steps, whatever the variable's convoy holds.
+func TestWorkflowInputDoneLaunchVarWithoutInputConvoyStaysPending(t *testing.T) {
+	store, root, step := seedDoneWorkflow(t, "closed")
+	seedLaunchConvoy(t, store, root, "closed", "")
+	if err := store.SetMetadata(root.ID, beadmeta.InputConvoyIDMetadataKey, ""); err != nil {
+		t.Fatalf("clear input convoy: %v", err)
+	}
+	root, _ = store.Get(root.ID)
+	for name, candidate := range map[string]beads.Bead{"root": root, "step": step} {
+		_, done, err := workflowInputCompleteIn(store, candidate, nil)
+		if err != nil {
+			t.Fatalf("%s: workflowInputDone: %v", name, err)
+		}
+		if done {
+			t.Errorf("%s: input complete, want pending without gc.input_convoy_id", name)
+		}
 	}
 }
 
