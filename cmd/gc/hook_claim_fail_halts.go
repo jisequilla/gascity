@@ -38,12 +38,13 @@ func haltClaimedHookBead(ctx context.Context, claimed beads.Bead, opts hookClaim
 }
 
 // hookHaltClaimedWithBdStore is the production HaltClaimed seam: it reads the
-// claimed bead's blockers through the same bd context the claim ran in. A bead
+// claimed bead's blockers through a graph handle the residency layer mints over
+// the claim's own bd store, the same bd context the claim ran in. A bead
 // outside any workflow has no needs edges to grade and is left alone without
 // a store read.
 func hookHaltClaimedWithBdStore(ctx context.Context, dir string, env []string, bead beads.Bead, actor string) (string, bool, error) {
 	if strings.TrimSpace(bead.Metadata[beadmeta.RootBeadIDMetadataKey]) == "" {
 		return "", false, nil
 	}
-	return dispatch.HaltIfNeedsHaltingStep(beads.GraphStore{Store: hookClaimBdStoreContext(ctx, dir, env, actor)}, bead)
+	return dispatch.HaltIfNeedsHaltingStep(scopeStores("", nil, hookClaimBdStoreContext(ctx, dir, env, actor)).Graph(), bead)
 }
