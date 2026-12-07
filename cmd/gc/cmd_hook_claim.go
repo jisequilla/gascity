@@ -23,6 +23,7 @@ import (
 	"github.com/gastownhall/gascity/internal/events"
 	"github.com/gastownhall/gascity/internal/executionevent"
 	"github.com/gastownhall/gascity/internal/git"
+	"github.com/gastownhall/gascity/internal/graphv2"
 	"github.com/gastownhall/gascity/internal/molecule"
 	"github.com/gastownhall/gascity/internal/opjournal"
 	"github.com/gastownhall/gascity/internal/pathutil"
@@ -2394,14 +2395,15 @@ func hookRetireIfInputSettled(candidate beads.Bead, opts hookClaimOptions, ops h
 
 // workflowInputDone resolves candidate to its workflow root (through
 // gc.root_bead_id, or itself when it is a root that carries
-// gc.input_convoy_id) and reports the state of the root's input convoy. The
-// input is complete when every member the convoy tracks is terminal, or
-// non-terminal but handed off to an assignee outside identityCandidates (no
-// longer ours to wait on); a member that is still unassigned, or still
-// assigned to one of identityCandidates, keeps it pending. A root with no
-// input convoy, or a convoy with no resolvable members, is never complete. For
-// a live graph.v2 root, input that prove proves absent — the convoy itself, or
-// every member it tracks — is purged.
+// gc.input_convoy_id) and reports the state of the root's launch convoy (see
+// workflowRetirementConvoyID). The input is complete when every member the
+// convoy tracks is terminal, or non-terminal but handed off to an assignee
+// outside identityCandidates (no longer ours to wait on); a member that is
+// still unassigned, or still assigned to one of identityCandidates, keeps it
+// pending. A repointed launch convoy (gc.var.convoy_id differing from
+// gc.input_convoy_id) has no handoff: its members must be terminal. A root with no input convoy, or a convoy with no resolvable
+// members, is never complete. For a live graph.v2 root, input that prove proves
+// absent — the convoy itself, or every member it tracks — is purged.
 func workflowInputDone(ctx context.Context, store beads.WorkStore, candidate beads.Bead, identityCandidates []string, prove workflowInputAbsenceProver) (workflowInputVerdict, error) {
 	return workflowInputDoneAcross(ctx, store, store, candidate, identityCandidates, prove)
 }
@@ -2423,6 +2425,24 @@ func workflowRootIDForInputCheck(candidate beads.Bead) string {
 	return ""
 }
 
+// workflowRetirementConvoyID is the convoy whose members decide whether root's
+// workflow is done: the launch convoy recorded in gc.var.convoy_id, else the
+// root's gc.input_convoy_id. A pack may repoint gc.input_convoy_id at the
+// convoy it drains; the launch convoy is never rewritten and tracks the source
+// work, so retirement keeps waiting until that work is terminal. A root with no
+// gc.input_convoy_id has no convoy to retire by, whatever gc.var.convoy_id
+// holds: a formula's own convoy_id variable is not an input convoy.
+func workflowRetirementConvoyID(root beads.Bead) string {
+	inputID := strings.TrimSpace(root.Metadata[beadmeta.InputConvoyIDMetadataKey])
+	if inputID == "" {
+		return ""
+	}
+	if launchID := strings.TrimSpace(root.Metadata[beadmeta.FormulaVarPrefix+graphv2.ConvoyIDVar]); launchID != "" {
+		return launchID
+	}
+	return inputID
+}
+
 // workflowInputDoneAcross is workflowInputDone with the workflow's two halves
 // read from their own stores: the root and its steps from graph, the input
 // convoy and its members from work. On a single-store city both are the same
@@ -2441,7 +2461,7 @@ func workflowInputDoneAcross(ctx context.Context, graph beads.Store, work beads.
 		}
 	}
 	pending := workflowInputVerdict{RootID: rootID, State: workflowInputPending}
-	convoyID := strings.TrimSpace(root.Metadata[beadmeta.InputConvoyIDMetadataKey])
+	convoyID := workflowRetirementConvoyID(root)
 	if convoyID == "" {
 		return pending, nil
 	}
@@ -2476,7 +2496,7 @@ func workflowInputDoneAcross(ctx context.Context, graph beads.Store, work beads.
 	if missing := unresolvedMemberIDs(members); purgeable && len(missing) == len(members) {
 		return purgedIfProven(ctx, pending, append([]workflowInputReader{work}, graphLeg...), missing, prove)
 	}
-	settled, err := workflowInputMembersSettled(members, identityCandidates, func() ([]string, error) {
+	settled, err := workflowInputMembersSettled(members, identityCandidates, !workflowRepointedToLaunchConvoy(root), func() ([]string, error) {
 		return workflowStepAssignees(graph, rootID)
 	})
 	if err != nil || !settled {
@@ -2485,18 +2505,31 @@ func workflowInputDoneAcross(ctx context.Context, graph beads.Store, work beads.
 	return workflowInputVerdict{RootID: rootID, State: workflowInputComplete}, nil
 }
 
+// workflowRepointedToLaunchConvoy reports whether root records a launch
+// convoy in gc.var.convoy_id that differs from its non-empty gc.input_convoy_id: the
+// input convoy was repointed after launch, so the launch convoy's source work
+// is the only record of whether the job is done.
+func workflowRepointedToLaunchConvoy(root beads.Bead) bool {
+	launchID := strings.TrimSpace(root.Metadata[beadmeta.FormulaVarPrefix+graphv2.ConvoyIDVar])
+	inputID := strings.TrimSpace(root.Metadata[beadmeta.InputConvoyIDMetadataKey])
+	return inputID != "" && launchID != "" && launchID != inputID
+}
+
 // workflowInputMembersSettled reports whether every one of members is
-// terminal, or non-terminal but handed off to an assignee outside
-// identityCandidates that is not one of the workflow's own seats. seats lists
-// those seats, and is read at most once, only for a member that needs it.
-func workflowInputMembersSettled(members []beads.Bead, identityCandidates []string, seats func() ([]string, error)) (bool, error) {
+// terminal or, when handoffSettles is set, non-terminal but handed off to an
+// assignee outside identityCandidates that is not one of the workflow's own
+// seats. Without handoffSettles (a repointed launch convoy, whose source
+// work must be terminal whoever owns it) every non-terminal member keeps the
+// input pending. seats lists the workflow's own seats, and is read at most
+// once, only for a member that needs it.
+func workflowInputMembersSettled(members []beads.Bead, identityCandidates []string, handoffSettles bool, seats func() ([]string, error)) (bool, error) {
 	var workflowSeats []string
 	seatsRead := false
 	for _, m := range members {
 		if convoy.IsTerminalStatus(m.Status) {
 			continue
 		}
-		if strings.TrimSpace(m.Assignee) == "" || hookClaimHasIdentity(m.Assignee, identityCandidates) {
+		if !handoffSettles || strings.TrimSpace(m.Assignee) == "" || hookClaimHasIdentity(m.Assignee, identityCandidates) {
 			return false, nil
 		}
 		// A seat that ran a step of this workflow is its own pool worker
