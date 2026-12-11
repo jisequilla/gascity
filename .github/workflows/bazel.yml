@@ -639,6 +639,20 @@ jobs:
       # neutral (scripts/bazel_key_parity_test.go). Reading only: the lane
       # keeps setup-bazel's --noremote_upload_local_results, so nothing here
       # writes; rrc-seed writes, on push to main.
+      # A fork repository's own CI (mode local) builds every action on one
+      # ubuntu-24.04 runner (16 GB) with no remote cache. nogo on
+      # //cmd/gc:gc_test alone needs about 7 GB, and four of those actions
+      # at once exhausted the runner, which GitHub then shut down mid-lane.
+      # Two jobs and a memory ceiling keep the lane inside the runner. Mode
+      # local shares no cache, so these lines key nothing anyone else reads.
+      - name: Fork runner resource ceiling
+        if: needs.rbe.outputs.mode == 'local'
+        run: |
+          {
+            echo 'build --jobs=2'
+            echo 'build --local_resources=memory=HOST_RAM*.75'
+          } >> .bazelrc.local
+
       - name: Remote repo contents cache (read)
         if: needs.rbe.outputs.mode == 'remote' && (needs.rbe.outputs.rrc == 'on' || (needs.rbe.outputs.rrc == 'canary' && matrix.lane == 'unit'))
         run: |
