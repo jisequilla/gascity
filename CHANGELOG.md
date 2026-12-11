@@ -9,6 +9,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrading Notes
 
+- **gc links beads v1.4.0, and CI, the k8s agent image and the pinned
+  installer move to bd v1.4.0.** The linked library's schema is v74/31 (main
+  and ignored migration lanes), up from v66/26. A store a bd 1.3.x created or
+  last migrated stays at v66 until an operator runs `bd migrate schema` with
+  bd 1.4 (one-way; back up first with the bd you have now, since bd 1.4
+  refuses `bd export` and `bd backup` on an unmigrated store). gc does not
+  migrate it: the library refuses to open a behind store unless
+  `BD_ALLOW_MIGRATE` or `BD_ALLOW_REMOTE_MIGRATE` is set in gc's own
+  environment, so do not export either where gc runs. The library also
+  refuses a server-mode open of any `dolt sql-server` older than 2.6.0,
+  including external servers gc does not manage: upgrade such a server to
+  Dolt 2.6.0 or newer and restart it. A gc-managed server started by an older
+  Dolt keeps running it until `gc stop` and `gc start`. A split city's
+  `gc bd` now also runs bd 1.4.0, and refuses bd 1.4's new `versions` command
+  there until it is vetted.
+
+- **`beads.allow_schema_behind_migrate` never migrates a database across a
+  beads series, and gc's own store opens never carry bd's
+  `BD_ALLOW_MIGRATE`.** The opt-in now lets gc's own store migrate only a
+  database already in the linked beads series (main schema cursor at or
+  above the series' first release, v74 for beads 1.4) and only while the
+  pinned bd is not of an older series; anything else fails the native-store
+  preflight and stays on bd, with the `bd migrate schema` an operator runs.
+  An opted-in scope on an external Dolt endpoint whose schema the preflight
+  cannot read (a TLS or credential-command gateway) stays on bd as well,
+  since the opt-in cannot be checked there; with the opt-in off, such a
+  scope opens natively as before and the library's own migrate gate decides.
+  With beads 1.4 linked, the library migrates a store whenever
+  `BD_ALLOW_MIGRATE` or `BD_ALLOW_REMOTE_MIGRATE` is in gc's environment, so
+  gc's direct store opens now always run with `BD_ALLOW_MIGRATE` unset, as
+  they already did `BD_ALLOW_REMOTE_MIGRATE` outside the opt-in. As beads
+  advises, do not export either variable where gc runs. (PHASE3 P3-03)
 - **gc no longer migrates an existing bd database's schema; an operator
   does.** `bd migrate schema` is bd's consent to a one-way schema change for
   every client of a database (gastownhall/beads#5920 on a shared server,
@@ -40,6 +72,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   database gc reports as current, and its own message names the schema it
   needs.
 
+- **gc init and gc start refuse a bd outside >= 1.4.0, < 1.5.0.** gc now
+  links the beads 1.4 library, so the supported bd is the 1.4 series: a bd
+  1.3.x cannot serve a store the 1.4 library migrated, and gc has not been
+  qualified against bd 1.5. The check judges the bd the city's stores run (its
+  `workspace.env` `BD_BIN` or `PATH` pin, else `bd` on `PATH`), reads it once
+  per run, and refuses with `bd (found v1.3.4; this gc supports bd >= 1.4.0
+  and < 1.5.0)` and the remedy: below the range, install a bd 1.4.x release,
+  backing up each store with the bd you have now first (after the upgrade
+  `gc start` and `gc doctor` list each store that needs `bd migrate schema`,
+  which is one-way); at or above it, install a bd 1.4.x release or a Gas City
+  release that supports bd 1.5. A prerelease counts as its release, and a bd
+  whose version is not a release version (`dev`) is allowed with a warning.
+  The floor applies to every bd, bd-enterprise builds included (they report
+  1.3.4 and are refused like any other bd below the range). The same range
+  now also governs the supervisor's city start and `gc doctor`'s
+  `bd-version-range` check. `GC_BD_VERSION_GUARD=warn` (exactly that value, the v1.5.2 name) turns the
+  refusal into a warning. A city with no bd provider never runs bd. The bd
+  pack's `check-bd` doctor check and the minimum-supported bd
+  (`BD_PREV_VERSION`) move to 1.4.0 with it.
+
 - **New cities are born split.** `gc init` now writes a `[storage]` section
   that keeps work in the work ledger and puts the five infrastructure classes
   (graph, sessions, messaging, orders, nudges) in one SQLite store under
@@ -59,8 +111,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     creates lives in the infrastructure store, so `gc sling <target> <root>`
     refuses it and names the launch to use instead: `gc sling <target>
     <formula> --formula`, or `--on <formula>` against a work bead.
-  - Its bd must be one a split city's `gc bd` runs: bd 1.3.2, 1.3.3 or 1.3.4,
-    or the pinned Enterprise 1.3.0 build, reached directly rather than
+  - Its bd must be one a split city's `gc bd` runs: bd 1.3.2, 1.3.3, 1.3.4 or
+    1.4.0, or the pinned Enterprise 1.3.0 build, reached directly rather than
     through a shim or wrapper script. With OSS bd 1.3.0 or 1.3.1, or a bd gc
     cannot match to a pinned command tree, `gc init` starts the city
     single-store and says why.
@@ -1042,6 +1094,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`gc doctor` reports the city's bd against the supported bd range
+  (`bd-version-range`).** For a city whose stores run bd, the check reads
+  the bd the city runs (its `[workspace.env]` `BD_BIN`/`PATH` pin, else bd on
+  PATH) and reports an ERROR when that version is outside the range this gc
+  supports, with the same message and fix `gc init` and `gc start` use; a
+  pinned bd's fix names the pin. `GC_BD_VERSION_GUARD=warn` (exactly that
+  value) turns the ERROR into a WARNING. A bd version that cannot be read or
+  parsed (a dev build) is a WARNING, since the range was not checked. gc
+  never installs or changes bd, so the check has no `--fix`.
+
 - **Config: `[beads] migrate_command` names the migrator in `bd schema:`
   notices.** When a city's pinned bd is not the binary an operator migrates
   with, `migrate_command` (a one-line Go template over the database's city,
@@ -1257,6 +1319,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The supervisor refuses to start a city on an unsupported bd.** Before
+  anything runs bd, a supervised city whose stores run bd is checked against
+  the supported bd range (bd >= 1.3.0 and < 1.5.0), judging the bd the city
+  runs (its `[workspace.env]` `BD_BIN` or `PATH` pin, or `BD_BIN` in the
+  supervisor's environment, else bd on PATH). A bd outside the range fails
+  the city start with
+  `bd (found vX; this gc supports bd >= 1.3.0 and < 1.5.0); ...` and parks it
+  as a structural init failure (retried hourly, or when `city.toml`
+  changes), with a line naming `GC_BD_VERSION_GUARD=warn` as the override.
+  Exactly `GC_BD_VERSION_GUARD=warn` in the supervisor's environment turns
+  the refusal into one warning per bd binary; `gc start` and
+  `gc supervisor install` now copy it from the calling shell into the
+  launchd or systemd service file, as gc 1.5.2 did. A city whose stores do
+  not run bd (the `file` provider) never reads bd.
 - **Implicit provider agents' workers start with the core pack's builtin
   worker prompt chosen by `formula_v2`: graph-worker by default, pool-worker
   with `formula_v2 = false`.** The choice now holds at launch, on resume and
@@ -1417,6 +1493,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The supervisor retries a parked city as soon as its bd binary changes.**
+  A city whose init failed waited out its backoff even after the operator
+  replaced bd, and a structural failure (a bd schema gate) parked it for an
+  hour. The supervisor now remembers the city's bd binary (its workspace
+  pin, else `bd` on `PATH`) at each init failure; when the binary differs at
+  the next start attempt (upgraded, downgraded, replaced, installed or
+  removed), it clears the backoff, structural included, logs
+  `bd binary changed since the last init failure; retrying now` and retries
+  the city at once. A bd that stays missing or unreadable is no change.
+
 - **gc no longer opens a plain MySQL session on a bd 1.4 proxy's data port,
   and the Dolt cleanup reaper keeps bd 1.4's Dolt child (forward-port of
   #9882).** A bd 1.4 proxy accepts only bd's BDPROXY1 handshake there and
@@ -1430,6 +1516,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of timing out on every retry. The reaper now recognises a Dolt child launched from
   `proxy-child.launch-config.yaml` beside a live bd proxy, as it already did
   for `config.yaml` and `proxy-child.runtime-config.yaml`.
+- **The opt-in proxied native lane declines a bd 1.4 proxy cleanly.** With
+  `GC_BEADS_PROXIED_NATIVE=1`, or inside the `gc storage migrate` window
+  that forces the lane on, a proxy whose `proxy.pid` carries bd 1.4's
+  `control_proto` marker is now declined from the record, before any dial
+  and without a bd verb, with the terminal verdict `data_auth_required`, and
+  reads take the bd front door. The lane used to probe that data port anyway
+  and report the healthy proxy as `backend_unreachable`, a misleading
+  verdict that a long-lived open retried on every pass.
 - **gc's managed Dolt server confines SQL file access on main too (#9902).**
   The `secure_file_priv` hardening that shipped in 1.5.2 is now on main:
   the managed `dolt-config.yaml` (from both gc and the `gc-beads-bd.sh`
