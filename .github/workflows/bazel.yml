@@ -662,31 +662,21 @@ jobs:
       # ubuntu-24.04 runner (16 GB) with no remote cache. nogo on
       # //cmd/gc:gc_test alone needs about 7 GB, and four of those actions
       # at once exhausted the runner, which GitHub then shut down mid-lane.
-      # Two jobs and a memory ceiling keep the lane inside the runner. Mode
-      # local shares no remote cache, and none of these flags enters an
-      # action key. The unit lanes also get a disk cache, restored from the
-      # same lane's last push to main (actions/cache scopes a pull request's
-      # reads to its own ref and the default branch); the marker dates this
-      # run's start, so the save below keeps only what this run touched.
-      - name: Restore the fork disk cache
-        id: disk-cache
-        if: needs.rbe.outputs.mode == 'local' && startsWith(matrix.lane, 'unit')
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/bazel-disk
-          key: bazel-disk-v1-${{ matrix.lane }}_${{ github.sha }}
-          restore-keys: bazel-disk-v1-${{ matrix.lane }}_
+      # Two jobs and a memory ceiling keep the lane inside the runner;
+      # unit-darwincheck runs one, since its darwin build of
+      # //cmd/gc:gc_test beside a second action starved the runner. Mode
+      # local shares no cache, so these lines key nothing anyone else reads.
       - name: Fork runner resource ceiling
         if: needs.rbe.outputs.mode == 'local'
         env:
           LANE: ${{ matrix.lane }}
         run: |
+          jobs=2
+          [ "$LANE" != unit-darwincheck ] || jobs=1
           {
-            echo 'build --jobs=2'
+            echo "build --jobs=$jobs"
             echo 'build --local_resources=memory=HOST_RAM*.75'
-            case "$LANE" in unit*) echo "build --disk_cache=$RUNNER_TEMP/bazel-disk" ;; esac
           } >> .bazelrc.local
-          touch "$RUNNER_TEMP/bazel-disk-start"
 
       - name: Remote repo contents cache (read)
         if: needs.rbe.outputs.mode == 'remote' && (needs.rbe.outputs.rrc == 'on' || (needs.rbe.outputs.rrc == 'canary' && matrix.lane == 'unit'))
@@ -792,7 +782,7 @@ jobs:
           sampler=
           if [ "$MODE" = local ]; then
             while :; do
-              echo "runner resources: $(df -h --output=avail / | tail -1 | tr -d ' ') disk free, $(free -m | awk '/^Mem:/ {print $7}')MB memory available, $(du -sh "$RUNNER_TEMP/bazel-disk" 2>/dev/null | cut -f1) disk cache"
+              echo "runner resources: $(df -h --output=avail / | tail -1 | tr -d ' ') disk free, $(free -m | awk '/^Mem:/ {print $7}')MB memory available"
               sleep 120
             done &
             sampler=$!
@@ -1095,51 +1085,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/bazel-bin
           key: ${{ steps.bazel.outputs.bin-cache-key }}
-
-      # The fork unit lanes' disk cache, saved from a push to main only (a
-      # pull request's own entries would crowd main's out of the repository's
-      # 10 GB). The key's _ keeps one lane's restore prefix off another's
-      # entries (unit- would match unit-cmd-gc-). Bazel refreshes an entry's
-      # mtime when it reads it, so after a bazel run that succeeded the
-      # entries older than the run's start marker are ones it never used:
-      # dropping them keeps each lane's entry at its working set instead of
-      # growing every push. A run that failed or was cancelled (a timeout)
-      # may not have reached the entries it would read, so it saves
-      # without pruning; one whose bazel step never ran saves nothing. An
-      # entry above 3 GB is not saved, which bounds the four unit lanes'
-      # entries at 12 GB; past the repository's 10 GB GitHub evicts the
-      # least recently used.
-      - name: Prune the fork disk cache
-        id: disk-cache-prune
-        if: always() && steps.disk-cache.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.disk-cache.outputs.cache-hit != 'true'
-        env:
-          LANE: ${{ matrix.lane }}
-          OUTCOME: ${{ steps.test.outcome }}
-        run: |
-          dir="$RUNNER_TEMP/bazel-disk"
-          marker="$RUNNER_TEMP/bazel-disk-start"
-          case "$OUTCOME" in success|failure|cancelled) ;; *) OUTCOME=skipped ;; esac
-          if [ "$OUTCOME" = skipped ] || [ ! -d "$dir" ] || [ ! -f "$marker" ]; then
-            echo "save=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "$OUTCOME" = success ]; then
-            find "$dir" -type f ! -newer "$marker" -delete
-          fi
-          kb=$(du -sk "$dir" | cut -f1)
-          save=true
-          if [ "$kb" -gt 3145728 ]; then
-            save=false
-            echo "::warning title=fork disk cache not saved::$LANE's disk cache is ${kb} KB, above the 3 GB cap"
-          fi
-          echo "fork disk cache / $LANE: ${kb} KB (bazel $OUTCOME), saved: $save" | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "save=$save" >> "$GITHUB_OUTPUT"
-      - name: Save the fork disk cache
-        if: always() && steps.disk-cache-prune.outputs.save == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/bazel-disk
-          key: bazel-disk-v1-${{ matrix.lane }}_${{ github.sha }}
 
   # The remote repo contents cache's only writer (ga-vnycm2.25). On a push to
   # main, with the rbe job's rrc not off, run every lane's command with

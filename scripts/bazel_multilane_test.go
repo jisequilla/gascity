@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -289,15 +288,8 @@ var multiLaneForkLocalUnit = map[string]string{
 }
 
 const (
-	forkUnitRestTargets   = ".github/bazel-fork-unit-rest.targets"
-	forkLocalCeilingStep  = "Fork runner resource ceiling"
-	forkDiskCacheRestore  = "Restore the fork disk cache"
-	forkDiskCachePrune    = "Prune the fork disk cache"
-	forkDiskCacheSave     = "Save the fork disk cache"
-	forkDiskCacheKey      = "bazel-disk-v1-${{ matrix.lane }}_${{ github.sha }}"
-	forkDiskCachePrefix   = "bazel-disk-v1-${{ matrix.lane }}_"
-	forkDiskCachePath     = "${{ runner.temp }}/bazel-disk"
-	forkDiskCacheUnitOnly = "needs.rbe.outputs.mode == 'local' && startsWith(matrix.lane, 'unit')"
+	forkUnitRestTargets  = ".github/bazel-fork-unit-rest.targets"
+	forkLocalCeilingStep = "Fork runner resource ceiling"
 )
 
 // multiLaneRealtimeLanes: the lanes that run the timer-bound tests at their
@@ -2373,23 +2365,18 @@ func TestForkLocalUnitPartitionsCoverEverything(t *testing.T) {
 	}
 }
 
-// TestForkLocalCeilingStep: in mode local alone, every lane gets two jobs
-// and a memory ceiling in .bazelrc.local, and the unit lanes a disk cache
-// under RUNNER_TEMP; none of those flags enters an action key. The step
-// also dates the run's start for the disk cache's prune.
+// TestForkLocalCeilingStep: in mode local alone, every lane gets a memory
+// ceiling and two jobs in .bazelrc.local, unit-darwincheck one; none of
+// those flags enters an action key.
 func TestForkLocalCeilingStep(t *testing.T) {
 	step := bazelRCLocalLaneStep(t, forkLocalCeilingStep)
 	if step.If != "needs.rbe.outputs.mode == 'local'" || step.Env["LANE"] != "${{ matrix.lane }}" {
 		t.Errorf("%q: if %q, env %v; want mode local only, with LANE the matrix lane", step.Name, step.If, step.Env)
 	}
-	nonKey := []string{"--jobs", "--local_resources", "--disk_cache"}
-	for _, lane := range []string{"unit", "unit-cmd-gc", "unit-internal", "acceptance", "integration-smoke"} {
+	nonKey := []string{"--jobs", "--local_resources"}
+	for _, lane := range []string{"unit", "unit-cmd-gc", "unit-internal", "unit-darwincheck", "acceptance", "integration-smoke"} {
 		dir := t.TempDir()
-		tmp := filepath.Join(dir, "runner-temp")
-		if err := os.MkdirAll(tmp, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if out, err := runWorkflowStepScript(t, dir, step.Run, map[string]string{"LANE": lane, "RUNNER_TEMP": tmp}); err != nil {
+		if out, err := runWorkflowStepScript(t, dir, step.Run, map[string]string{"LANE": lane}); err != nil {
 			t.Fatalf("lane %s: %v\n%s", lane, err, out)
 		}
 		rc, err := os.ReadFile(filepath.Join(dir, ".bazelrc.local"))
@@ -2397,10 +2384,11 @@ func TestForkLocalCeilingStep(t *testing.T) {
 			t.Fatalf("lane %s: %v", lane, err)
 		}
 		lines := strings.Split(strings.TrimSuffix(string(rc), "\n"), "\n")
-		want := []string{"build --jobs=2", "build --local_resources=memory=HOST_RAM*.75"}
-		if strings.HasPrefix(lane, "unit") {
-			want = append(want, "build --disk_cache="+tmp+"/bazel-disk")
+		jobs := "2"
+		if lane == "unit-darwincheck" {
+			jobs = "1"
 		}
+		want := []string{"build --jobs=" + jobs, "build --local_resources=memory=HOST_RAM*.75"}
 		if !slices.Equal(lines, want) {
 			t.Errorf("lane %s: .bazelrc.local %q, want %q", lane, lines, want)
 		}
@@ -2411,157 +2399,5 @@ func TestForkLocalCeilingStep(t *testing.T) {
 				t.Errorf("lane %s: .bazelrc.local line %q is not one build flag of %v", lane, line, nonKey)
 			}
 		}
-		if _, err := os.Stat(filepath.Join(tmp, "bazel-disk-start")); err != nil {
-			t.Errorf("lane %s: no run-start marker: %v", lane, err)
-		}
-	}
-}
-
-// TestForkLocalDiskCache: the unit lanes of mode local restore a disk cache
-// keyed on the lane and commit, falling back to the lane's newest entry
-// (main's, on a pull request), and only a push to main that missed the
-// exact key saves it, after dropping the entries the run did not touch and
-// only under its size cap. No other mode or lane restores or saves one.
-func TestForkLocalDiskCache(t *testing.T) {
-	wf := readMultiLaneWorkflow(t)
-	steps := wf.Jobs["lane"].Steps
-	index := map[string]int{}
-	for i, s := range steps {
-		for _, k := range []string{s.Name, s.ID} {
-			if k != "" {
-				index[k] = i
-			}
-		}
-	}
-	order := []string{forkDiskCacheRestore, forkLocalCeilingStep, "test", forkDiskCachePrune, forkDiskCacheSave}
-	for i, name := range order {
-		if _, ok := index[name]; !ok {
-			t.Fatalf("lane job has no step %q", name)
-		}
-		if i > 0 && index[order[i-1]] >= index[name] {
-			t.Errorf("lane job: step %q must come before %q", order[i-1], name)
-		}
-	}
-	restore, prune, save := steps[index[forkDiskCacheRestore]], steps[index[forkDiskCachePrune]], steps[index[forkDiskCacheSave]]
-	if !strings.HasPrefix(restore.Uses, "actions/cache/restore@") || restore.ID != "disk-cache" || restore.If != forkDiskCacheUnitOnly ||
-		restore.With["path"] != forkDiskCachePath || restore.With["key"] != forkDiskCacheKey ||
-		restore.With["restore-keys"] != forkDiskCachePrefix {
-		t.Errorf("%q: uses %q, id %q, if %q, with %v", restore.Name, restore.Uses, restore.ID, restore.If, restore.With)
-	}
-	if !strings.HasPrefix(save.Uses, "actions/cache/save@") || save.If != "always() && steps.disk-cache-prune.outputs.save == 'true'" ||
-		save.With["path"] != forkDiskCachePath || save.With["key"] != forkDiskCacheKey {
-		t.Errorf("%q: uses %q, if %q, with %v; want the restored path under the exact key", save.Name, save.Uses, save.If, save.With)
-	}
-	if prune.ID != "disk-cache-prune" || prune.Env["OUTCOME"] != "${{ steps.test.outcome }}" {
-		t.Errorf("%q: id %q, env %v; want disk-cache-prune, reading the bazel step's outcome", prune.Name, prune.ID, prune.Env)
-	}
-	// A restore prefix reaches its own lane's entries only: unit's must not
-	// match unit-cmd-gc's.
-	for _, a := range multiLaneLaneNames() {
-		for _, b := range multiLaneLaneNames() {
-			prefix := strings.ReplaceAll(forkDiskCachePrefix, "${{ matrix.lane }}", a)
-			key := strings.ReplaceAll(strings.ReplaceAll(forkDiskCacheKey, "${{ matrix.lane }}", b), "${{ github.sha }}", strings.Repeat("0", 40))
-			if a != b && strings.HasPrefix(key, prefix) {
-				t.Errorf("lane %s's restore prefix %q matches lane %s's key %q", a, prefix, b, key)
-			}
-		}
-	}
-
-	for _, mode := range multiLaneModes {
-		for _, lane := range []string{"unit", "unit-cmd-gc", "unit-internal", "acceptance"} {
-			for _, event := range []string{"push", "pull_request"} {
-				for _, hit := range []string{"true", "false"} {
-					ctx := map[string]string{
-						"needs.rbe.outputs.mode":             mode,
-						"matrix.lane":                        lane,
-						"github.event_name":                  event,
-						"github.ref":                         "refs/heads/main",
-						"steps.disk-cache.outputs.cache-hit": hit,
-					}
-					if mode == "local" && strings.HasPrefix(lane, "unit") {
-						ctx["steps.disk-cache.outcome"] = "success"
-					}
-					unitLane := strconv.FormatBool(strings.HasPrefix(lane, "unit"))
-					ifOf := func(s multiLaneStep) string {
-						return strings.ReplaceAll(s.If, "startsWith(matrix.lane, 'unit')", unitLane)
-					}
-					local := mode == "local" && strings.HasPrefix(lane, "unit")
-					if got := evalGHIf(t, ifOf(restore), ctx); got != local {
-						t.Errorf("mode %s lane %s: restore runs %v, want %v", mode, lane, got, local)
-					}
-					want := local && event == "push" && hit == "false"
-					if got := evalGHIf(t, ifOf(prune), ctx); got != want {
-						t.Errorf("mode %s lane %s %s cache-hit %s: prune runs %v, want %v", mode, lane, event, hit, got, want)
-					}
-				}
-			}
-		}
-	}
-
-	// The prune keeps what the run touched (newer than the start marker).
-	dir := t.TempDir()
-	tmp := filepath.Join(dir, "runner-temp")
-	cache := filepath.Join(tmp, "bazel-disk")
-	old, used := filepath.Join(cache, "cas", "aa", "old"), filepath.Join(cache, "ac", "bb", "used")
-	marker := filepath.Join(tmp, "bazel-disk-start")
-	now := time.Now()
-	for f, mtime := range map[string]time.Time{old: now.Add(-time.Hour), marker: now.Add(-time.Minute), used: now} {
-		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(f, mtime, mtime); err != nil {
-			t.Fatal(err)
-		}
-	}
-	run := func(outcome string) (string, string) {
-		t.Helper()
-		output := filepath.Join(dir, "output")
-		_ = os.Remove(output)
-		out, err := runWorkflowStepScript(t, dir, prune.Run, map[string]string{
-			"RUNNER_TEMP": tmp, "LANE": "unit-cmd-gc", "OUTCOME": outcome,
-			"GITHUB_OUTPUT": output, "GITHUB_STEP_SUMMARY": filepath.Join(dir, "summary"),
-		})
-		if err != nil {
-			t.Fatalf("%q: %v\n%s", prune.Name, err, out)
-		}
-		v, _ := readStepOutput(t, output, "save")
-		return v, out
-	}
-	// A bazel step that never ran saves nothing; one that failed or was
-	// canceled saves everything; one that succeeded drops what it never
-	// touched.
-	for _, outcome := range []string{"skipped", ""} {
-		if v, out := run(outcome); v != "false" {
-			t.Errorf("%q, bazel %q: save=%q, want false\n%s", prune.Name, outcome, v, out)
-		}
-	}
-	for _, outcome := range []string{"failure", "cancelled"} { //nolint:misspell // GitHub Actions step outcome value
-		if v, out := run(outcome); v != "true" {
-			t.Errorf("%q, bazel %s: save=%q, want true\n%s", prune.Name, outcome, v, out)
-		}
-		if _, err := os.Stat(old); err != nil {
-			t.Errorf("%q, bazel %s: dropped an entry though the run may not have reached it: %v", prune.Name, outcome, err)
-		}
-	}
-	if v, out := run("success"); v != "true" {
-		t.Errorf("%q: save=%q, want true\n%s", prune.Name, v, out)
-	}
-	if _, err := os.Stat(old); !os.IsNotExist(err) {
-		t.Errorf("%q kept an entry older than the run's start (stat: %v)", prune.Name, err)
-	}
-	if _, err := os.Stat(used); err != nil {
-		t.Errorf("%q dropped an entry the run touched: %v", prune.Name, err)
-	}
-	if !strings.Contains(prune.Run, `if [ "$kb" -gt 3145728 ]; then`) {
-		t.Errorf("%q no longer caps the saved entry at 3 GB", prune.Name)
-	}
-	if err := os.RemoveAll(cache); err != nil {
-		t.Fatal(err)
-	}
-	if v, out := run("success"); v != "false" {
-		t.Errorf("%q with no disk cache: save=%q, want false\n%s", prune.Name, v, out)
 	}
 }
