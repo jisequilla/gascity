@@ -91,7 +91,7 @@ func newHaltRoutingClassStore(t *testing.T, blockerID string) *haltRoutingClassS
 		beadmeta.RootBeadIDMetadataKey: haltRoutingRootID,
 		beadmeta.OutcomeMetadataKey:    beadmeta.OutcomeFail,
 	})
-	if err := class.Store.Close(blockerID); err != nil {
+	if err := class.Close(blockerID); err != nil {
 		t.Fatalf("closing the failed blocker %s: %v", blockerID, err)
 	}
 	return class
