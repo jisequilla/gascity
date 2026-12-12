@@ -350,6 +350,25 @@ jobs:
             fresh=" --config=fresh"
           fi
           unit='{"lane":"unit","cmd":"test --config=ci --keep_going //...'"$fresh"'"}'
+          # A fork repository's own CI (mode local) builds every action on
+          # one ubuntu-24.04 runner with no remote cache, and //... does not
+          # fit in the job's 90 minutes there. Mode local splits it across
+          # four runners: //cmd/gc/..., //internal/..., //tools/darwincheck/...
+          # (its check compiles //cmd/gc:gc_test again, for darwin, which
+          # starves a runner that also builds the rest), and the rest, which
+          # keeps the name unit, so the unit lane's OpenAPI base spec and
+          # docs patch (//cmd/openapi-breaking, //cmd/genschema) and its
+          # single-writer cache saves stay on one lane. It reads //... minus
+          # the other three from .github/bazel-fork-unit-rest.targets: a
+          # negative pattern on the command line needs a `--` the lane step's
+          # trailing flags would land behind. scripts/bazel_multilane_test.go
+          # TestForkLocalUnitPartitionsCoverEverything checks the union.
+          if [ "$MODE" = local ]; then
+            unit='{"lane":"unit","cmd":"test --config=ci --keep_going --target_pattern_file=.github/bazel-fork-unit-rest.targets'"$fresh"'"}'
+            unit+=',{"lane":"unit-cmd-gc","cmd":"test --config=ci --keep_going //cmd/gc/...'"$fresh"'"}'
+            unit+=',{"lane":"unit-internal","cmd":"test --config=ci --keep_going //internal/...'"$fresh"'"}'
+            unit+=',{"lane":"unit-darwincheck","cmd":"test --config=ci --keep_going //tools/darwincheck/...'"$fresh"'"}'
+          fi
           acceptance='{"lane":"acceptance","cmd":"test --config=ci --config=acceptance --keep_going //test/acceptance:acceptance_test //test/acceptance:acceptance_solo_tests'"$fresh"'"}'
           # Evidence-only until G3: agent-flow tests depend on ambient
           # agent-template resolution (product-side fix, D13).
@@ -643,13 +662,19 @@ jobs:
       # ubuntu-24.04 runner (16 GB) with no remote cache. nogo on
       # //cmd/gc:gc_test alone needs about 7 GB, and four of those actions
       # at once exhausted the runner, which GitHub then shut down mid-lane.
-      # Two jobs and a memory ceiling keep the lane inside the runner. Mode
+      # Two jobs and a memory ceiling keep the lane inside the runner;
+      # unit-cmd-gc and unit-darwincheck run one, since nogo or a build of
+      # //cmd/gc:gc_test beside a second action starved theirs. Mode
       # local shares no cache, so these lines key nothing anyone else reads.
       - name: Fork runner resource ceiling
         if: needs.rbe.outputs.mode == 'local'
+        env:
+          LANE: ${{ matrix.lane }}
         run: |
+          jobs=2
+          case "$LANE" in unit-cmd-gc|unit-darwincheck) jobs=1 ;; esac
           {
-            echo 'build --jobs=2'
+            echo "build --jobs=$jobs"
             echo 'build --local_resources=memory=HOST_RAM*.75'
           } >> .bazelrc.local
 
@@ -752,11 +777,22 @@ jobs:
           read -r -a args <<<"$CMD"
           rc=0
           start=$(date +%s)
+          # A fork's own runner can die mid-run (lost communication): sample
+          # its free disk and memory into the log so the next loss names one.
+          sampler=
+          if [ "$MODE" = local ]; then
+            while :; do
+              echo "runner resources: $(df -h --output=avail / | tail -1 | tr -d ' ') disk free, $(free -m | awk '/^Mem:/ {print $7}')MB memory available"
+              sleep 120
+            done &
+            sampler=$!
+          fi
           bazel "${args[@]}" \
             --profile="$RUNNER_TEMP/bazel-profile.json" \
             --build_event_json_file="$RUNNER_TEMP/bazel-bep.json" \
             --execution_log_compact_file="$RUNNER_TEMP/bazel-exec.log.zst" \
             --experimental_build_event_upload_strategy=local || rc=$?
+          [ -z "$sampler" ] || kill "$sampler"
           echo "bazel / $LANE: exit $rc, $(( $(date +%s) - start ))s wall, mode $MODE" | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "$rc" -ne 0 ] && [ "$EVIDENCE_ONLY" = true ]; then
             echo "::warning title=$LANE is evidence-only::bazel exited $rc; not gating (integration until G3)"
@@ -1390,6 +1426,9 @@ jobs:
           go run ./scripts/bazel-bep-summary.go --context "$context/$MODE" --allow-missing \
             --json-out "$dir/summary.json" \
             unit="$dir/bazel-bep-unit-$ATTEMPT/bazel-bep.json" \
+            unit-cmd-gc="$dir/bazel-bep-unit-cmd-gc-$ATTEMPT/bazel-bep.json" \
+            unit-internal="$dir/bazel-bep-unit-internal-$ATTEMPT/bazel-bep.json" \
+            unit-darwincheck="$dir/bazel-bep-unit-darwincheck-$ATTEMPT/bazel-bep.json" \
             acceptance="$dir/bazel-bep-acceptance-$ATTEMPT/bazel-bep.json" \
             integration-packages="$dir/bazel-bep-integration-packages-$ATTEMPT/bazel-bep.json" \
             integration-smoke="$dir/bazel-bep-integration-smoke-$ATTEMPT/bazel-bep.json" \
@@ -1409,6 +1448,9 @@ jobs:
           dir="$RUNNER_TEMP/bazel-bep"
           go run ./scripts/shard-budget.go \
             "$dir/bazel-bep-unit-${{ github.run_attempt }}/bazel-bep.json" \
+            "$dir/bazel-bep-unit-cmd-gc-${{ github.run_attempt }}/bazel-bep.json" \
+            "$dir/bazel-bep-unit-internal-${{ github.run_attempt }}/bazel-bep.json" \
+            "$dir/bazel-bep-unit-darwincheck-${{ github.run_attempt }}/bazel-bep.json" \
             "$dir/bazel-bep-acceptance-${{ github.run_attempt }}/bazel-bep.json" \
             "$dir/bazel-bep-integration-packages-${{ github.run_attempt }}/bazel-bep.json" \
             "$dir/bazel-bep-integration-smoke-${{ github.run_attempt }}/bazel-bep.json" \
