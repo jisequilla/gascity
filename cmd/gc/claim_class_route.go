@@ -143,6 +143,7 @@ import (
 
 	"github.com/gastownhall/gascity/internal/beadmeta"
 	"github.com/gastownhall/gascity/internal/beads"
+	"github.com/gastownhall/gascity/internal/dispatch"
 	"github.com/gastownhall/gascity/internal/events"
 	"github.com/gastownhall/gascity/internal/executionevent"
 	"github.com/gastownhall/gascity/internal/storebinding"
@@ -805,6 +806,17 @@ func classRoutedHookClaimOps(ops hookClaimOps, route *hookClaimClassRoute) hookC
 			return route.class
 		}
 		return base.WorkflowStore(ctx, dir, env, beadID, actor)
+	}
+
+	// The claim-time fail-halts check grades a step's needs edges, which live
+	// in the class store beside the step. Like WorkflowStore it routes on the
+	// MEMO alone: the halt runs after the claim CAS memoized the step as
+	// resident, so the memo already holds when it is asked.
+	ops.HaltClaimed = func(ctx context.Context, dir string, env []string, bead beads.Bead, actor string) (string, bool, error) {
+		if route.knownResident(bead.ID) {
+			return dispatch.HaltIfNeedsHaltingStep(scopeStores("", nil, route.class).Graph(), bead)
+		}
+		return base.HaltClaimed(ctx, dir, env, bead, actor)
 	}
 
 	// Done-workflow retirement (R6, the #6475 treadmill). A graph.v2 root and
