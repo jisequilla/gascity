@@ -561,7 +561,8 @@ const launchConvoyKey = beadmeta.FormulaVarPrefix + graphv2.ConvoyIDVar
 
 // seedLaunchConvoy creates a convoy tracking one source bead in the given
 // state and stamps its id on root as gc.var.convoy_id, as a build launch does.
-func seedLaunchConvoy(t *testing.T, store *beads.MemStore, root beads.Bead, sourceStatus, sourceAssignee string) {
+// It returns the launch convoy and the source bead.
+func seedLaunchConvoy(t *testing.T, store *beads.MemStore, root beads.Bead, sourceStatus, sourceAssignee string) (beads.Bead, beads.Bead) {
 	t.Helper()
 	source, err := store.Create(beads.Bead{Title: "source bead"})
 	if err != nil {
@@ -587,6 +588,7 @@ func seedLaunchConvoy(t *testing.T, store *beads.MemStore, root beads.Bead, sour
 	if err := store.SetMetadata(root.ID, launchConvoyKey, launch.ID); err != nil {
 		t.Fatalf("stamp launch convoy: %v", err)
 	}
+	return launch, source
 }
 
 // A repointed build root: gc.input_convoy_id names the settled implementation
