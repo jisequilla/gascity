@@ -150,8 +150,9 @@ func runBazelRCLocalStep(t *testing.T, script string, env map[string]string) []s
 
 // bazelRCLocalLaneSteps are the only steps anywhere in bazel.yml that may
 // write .bazelrc.local, all in the lane job: the remote repo contents cache
-// readers, trusted and fork-cache (bazel_rrc_test.go).
-var bazelRCLocalLaneSteps = []string{bazelRRCReadStep, bazelForkRRCReadStep}
+// readers, trusted and fork-cache (bazel_rrc_test.go), and a fork
+// repository's own resource ceiling (TestForkLocalCeilingStep).
+var bazelRCLocalLaneSteps = []string{bazelRRCReadStep, bazelForkRRCReadStep, forkLocalCeilingStep}
 
 // bazelRCLocalLaneStep returns bazel.yml's lane step name (one of
 // bazelRCLocalLaneSteps), after checking that no step outside
