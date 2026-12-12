@@ -220,13 +220,15 @@ type multiLaneStep struct {
 }
 
 type multiLaneJob struct {
-	Name        string            `yaml:"name"`
-	If          string            `yaml:"if"`
-	Needs       any               `yaml:"needs"`
-	RunsOn      string            `yaml:"runs-on"`
-	Permissions map[string]string `yaml:"permissions"`
-	Outputs     map[string]string `yaml:"outputs"`
-	Env         map[string]string `yaml:"env"`
+	Name   string `yaml:"name"`
+	If     string `yaml:"if"`
+	Needs  any    `yaml:"needs"`
+	RunsOn string `yaml:"runs-on"`
+	// A string: the lane job sets it from an expression.
+	TimeoutMinutes string            `yaml:"timeout-minutes"`
+	Permissions    map[string]string `yaml:"permissions"`
+	Outputs        map[string]string `yaml:"outputs"`
+	Env            map[string]string `yaml:"env"`
 	// A string: some jobs set it from an expression.
 	ContinueOnError string `yaml:"continue-on-error"`
 	Strategy        struct {
@@ -2399,5 +2401,20 @@ func TestForkLocalCeilingStep(t *testing.T) {
 				t.Errorf("lane %s: .bazelrc.local line %q is not one build flag of %v", lane, line, nonKey)
 			}
 		}
+	}
+}
+
+// TestForkLaneTimeout: a fork's own lane jobs get 150 minutes, the repository's
+// own keep 90. The fork's unit-cmd-gc lane runs one job at a time and its
+// bazel step has taken up to 86 minutes.
+func TestForkLaneTimeout(t *testing.T) {
+	wf := readMultiLaneWorkflow(t)
+	lane, ok := wf.Jobs["lane"]
+	if !ok {
+		t.Fatal("bazel.yml has no lane job")
+	}
+	want := "${{ github.repository_owner_id != '" + gastownhallOwnerID + "' && 150 || 90 }}"
+	if lane.TimeoutMinutes != want {
+		t.Errorf("lane job timeout-minutes %q, want %q", lane.TimeoutMinutes, want)
 	}
 }

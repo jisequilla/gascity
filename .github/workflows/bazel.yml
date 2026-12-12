@@ -520,7 +520,10 @@ jobs:
     # critical lanes (ga-vnycm2.12). A fork repository's own CI (mode local)
     # has no Blacksmith: ubuntu-24.04.
     runs-on: ${{ github.repository_owner_id != '255961667' && 'ubuntu-24.04' || (matrix.lane == 'unit' || matrix.lane == 'acceptance') && 'blacksmith-8vcpu-ubuntu-2404' || 'blacksmith-4vcpu-ubuntu-2404' }}
-    timeout-minutes: 90
+    # A fork's own runner builds every action itself, and unit-cmd-gc runs
+    # one job at a time to stay inside 16 GB: its bazel step has taken 57 to
+    # 86 minutes there, too close to 90. GitHub-hosted runners allow 360.
+    timeout-minutes: ${{ github.repository_owner_id != '255961667' && 150 || 90 }}
     permissions:
       contents: read
       issues: read # worker-env drift issues (tools/rbe/worker-env-drift)
