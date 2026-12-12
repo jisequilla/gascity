@@ -663,8 +663,8 @@ jobs:
       # //cmd/gc:gc_test alone needs about 7 GB, and four of those actions
       # at once exhausted the runner, which GitHub then shut down mid-lane.
       # Two jobs and a memory ceiling keep the lane inside the runner;
-      # unit-darwincheck runs one, since its darwin build of
-      # //cmd/gc:gc_test beside a second action starved the runner. Mode
+      # unit-cmd-gc and unit-darwincheck run one, since nogo or a build of
+      # //cmd/gc:gc_test beside a second action starved theirs. Mode
       # local shares no cache, so these lines key nothing anyone else reads.
       - name: Fork runner resource ceiling
         if: needs.rbe.outputs.mode == 'local'
@@ -672,7 +672,7 @@ jobs:
           LANE: ${{ matrix.lane }}
         run: |
           jobs=2
-          [ "$LANE" != unit-darwincheck ] || jobs=1
+          case "$LANE" in unit-cmd-gc|unit-darwincheck) jobs=1 ;; esac
           {
             echo "build --jobs=$jobs"
             echo 'build --local_resources=memory=HOST_RAM*.75'

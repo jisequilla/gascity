@@ -2366,8 +2366,8 @@ func TestForkLocalUnitPartitionsCoverEverything(t *testing.T) {
 }
 
 // TestForkLocalCeilingStep: in mode local alone, every lane gets a memory
-// ceiling and two jobs in .bazelrc.local, unit-darwincheck one; none of
-// those flags enters an action key.
+// ceiling and two jobs in .bazelrc.local, unit-cmd-gc and unit-darwincheck
+// one; none of those flags enters an action key.
 func TestForkLocalCeilingStep(t *testing.T) {
 	step := bazelRCLocalLaneStep(t, forkLocalCeilingStep)
 	if step.If != "needs.rbe.outputs.mode == 'local'" || step.Env["LANE"] != "${{ matrix.lane }}" {
@@ -2385,7 +2385,7 @@ func TestForkLocalCeilingStep(t *testing.T) {
 		}
 		lines := strings.Split(strings.TrimSuffix(string(rc), "\n"), "\n")
 		jobs := "2"
-		if lane == "unit-darwincheck" {
+		if lane == "unit-cmd-gc" || lane == "unit-darwincheck" {
 			jobs = "1"
 		}
 		want := []string{"build --jobs=" + jobs, "build --local_resources=memory=HOST_RAM*.75"}
