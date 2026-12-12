@@ -278,13 +278,14 @@ var multiLaneCommands = map[string]string{
 
 // multiLaneForkLocalUnit: mode local (a fork repository's own CI, one
 // ubuntu-24.04 runner per lane, no remote cache) runs the unit lane's //...
-// as three lanes, each on its own runner: //cmd/gc/..., //internal/... and
-// the rest, which keeps the name unit and reads its patterns from
+// as four lanes, each on its own runner: //cmd/gc/..., //internal/...,
+// //tools/darwincheck/... and the rest, which keeps the name unit and reads its patterns from
 // forkUnitRestTargets. Every other mode runs multiLaneCommands' unit.
 var multiLaneForkLocalUnit = map[string]string{
-	"unit":          "test --config=ci --keep_going --target_pattern_file=" + forkUnitRestTargets,
-	"unit-cmd-gc":   "test --config=ci --keep_going //cmd/gc/...",
-	"unit-internal": "test --config=ci --keep_going //internal/...",
+	"unit":             "test --config=ci --keep_going --target_pattern_file=" + forkUnitRestTargets,
+	"unit-cmd-gc":      "test --config=ci --keep_going //cmd/gc/...",
+	"unit-internal":    "test --config=ci --keep_going //internal/...",
+	"unit-darwincheck": "test --config=ci --keep_going //tools/darwincheck/...",
 }
 
 const (
@@ -489,10 +490,10 @@ func wantMultiLanesPaths(event, mode, splitPaths, fresh string) []string {
 	// (fork-ro: no network) included: gc init no longer clones gascity-packs
 	// (#7005), and no integration_packages target needs the network.
 	lanes := []string{"unit"}
-	// A fork repository's own CI splits unit across three runners
+	// A fork repository's own CI splits unit across four runners
 	// (multiLaneForkLocalUnit).
 	if mode == "local" {
-		lanes = append(lanes, "unit-cmd-gc", "unit-internal")
+		lanes = append(lanes, "unit-cmd-gc", "unit-internal", "unit-darwincheck")
 	}
 	lanes = append(lanes, "acceptance", "integration-packages", "integration-smoke")
 	// Nightly (schedule, via bazel-nightly.yml) and dispatches only, until

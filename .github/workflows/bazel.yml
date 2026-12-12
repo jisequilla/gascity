@@ -353,11 +353,13 @@ jobs:
           # A fork repository's own CI (mode local) builds every action on
           # one ubuntu-24.04 runner with no remote cache, and //... does not
           # fit in the job's 90 minutes there. Mode local splits it across
-          # three runners: //cmd/gc/..., //internal/..., and the rest, which
+          # four runners: //cmd/gc/..., //internal/..., //tools/darwincheck/...
+          # (its check compiles //cmd/gc:gc_test again, for darwin, which
+          # starves a runner that also builds the rest), and the rest, which
           # keeps the name unit, so the unit lane's OpenAPI base spec and
           # docs patch (//cmd/openapi-breaking, //cmd/genschema) and its
           # single-writer cache saves stay on one lane. It reads //... minus
-          # the other two from .github/bazel-fork-unit-rest.targets: a
+          # the other three from .github/bazel-fork-unit-rest.targets: a
           # negative pattern on the command line needs a `--` the lane step's
           # trailing flags would land behind. scripts/bazel_multilane_test.go
           # TestForkLocalUnitPartitionsCoverEverything checks the union.
@@ -365,6 +367,7 @@ jobs:
             unit='{"lane":"unit","cmd":"test --config=ci --keep_going --target_pattern_file=.github/bazel-fork-unit-rest.targets'"$fresh"'"}'
             unit+=',{"lane":"unit-cmd-gc","cmd":"test --config=ci --keep_going //cmd/gc/...'"$fresh"'"}'
             unit+=',{"lane":"unit-internal","cmd":"test --config=ci --keep_going //internal/...'"$fresh"'"}'
+            unit+=',{"lane":"unit-darwincheck","cmd":"test --config=ci --keep_going //tools/darwincheck/...'"$fresh"'"}'
           fi
           acceptance='{"lane":"acceptance","cmd":"test --config=ci --config=acceptance --keep_going //test/acceptance:acceptance_test //test/acceptance:acceptance_solo_tests'"$fresh"'"}'
           # Evidence-only until G3: agent-flow tests depend on ambient
@@ -1103,8 +1106,9 @@ jobs:
       # growing every push. A run that failed or was cancelled (a timeout)
       # may not have reached the entries it would read, so it saves
       # without pruning; one whose bazel step never ran saves nothing. An
-      # entry above 3 GB is not saved: three lanes at that size fit beside
-      # the runner, Bazelisk and LLVM caches.
+      # entry above 3 GB is not saved, which bounds the four unit lanes'
+      # entries at 12 GB; past the repository's 10 GB GitHub evicts the
+      # least recently used.
       - name: Prune the fork disk cache
         id: disk-cache-prune
         if: always() && steps.disk-cache.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.disk-cache.outputs.cache-hit != 'true'
@@ -1479,6 +1483,7 @@ jobs:
             unit="$dir/bazel-bep-unit-$ATTEMPT/bazel-bep.json" \
             unit-cmd-gc="$dir/bazel-bep-unit-cmd-gc-$ATTEMPT/bazel-bep.json" \
             unit-internal="$dir/bazel-bep-unit-internal-$ATTEMPT/bazel-bep.json" \
+            unit-darwincheck="$dir/bazel-bep-unit-darwincheck-$ATTEMPT/bazel-bep.json" \
             acceptance="$dir/bazel-bep-acceptance-$ATTEMPT/bazel-bep.json" \
             integration-packages="$dir/bazel-bep-integration-packages-$ATTEMPT/bazel-bep.json" \
             integration-smoke="$dir/bazel-bep-integration-smoke-$ATTEMPT/bazel-bep.json" \
@@ -1500,6 +1505,7 @@ jobs:
             "$dir/bazel-bep-unit-${{ github.run_attempt }}/bazel-bep.json" \
             "$dir/bazel-bep-unit-cmd-gc-${{ github.run_attempt }}/bazel-bep.json" \
             "$dir/bazel-bep-unit-internal-${{ github.run_attempt }}/bazel-bep.json" \
+            "$dir/bazel-bep-unit-darwincheck-${{ github.run_attempt }}/bazel-bep.json" \
             "$dir/bazel-bep-acceptance-${{ github.run_attempt }}/bazel-bep.json" \
             "$dir/bazel-bep-integration-packages-${{ github.run_attempt }}/bazel-bep.json" \
             "$dir/bazel-bep-integration-smoke-${{ github.run_attempt }}/bazel-bep.json" \
