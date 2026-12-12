@@ -784,11 +784,22 @@ jobs:
           read -r -a args <<<"$CMD"
           rc=0
           start=$(date +%s)
+          # A fork's own runner can die mid-run (lost communication): sample
+          # its free disk and memory into the log so the next loss names one.
+          sampler=
+          if [ "$MODE" = local ]; then
+            while :; do
+              echo "runner resources: $(df -h --output=avail / | tail -1 | tr -d ' ') disk free, $(free -m | awk '/^Mem:/ {print $7}')MB memory available, $(du -sh "$RUNNER_TEMP/bazel-disk" 2>/dev/null | cut -f1) disk cache"
+              sleep 120
+            done &
+            sampler=$!
+          fi
           bazel "${args[@]}" \
             --profile="$RUNNER_TEMP/bazel-profile.json" \
             --build_event_json_file="$RUNNER_TEMP/bazel-bep.json" \
             --execution_log_compact_file="$RUNNER_TEMP/bazel-exec.log.zst" \
             --experimental_build_event_upload_strategy=local || rc=$?
+          [ -z "$sampler" ] || kill "$sampler"
           echo "bazel / $LANE: exit $rc, $(( $(date +%s) - start ))s wall, mode $MODE" | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "$rc" -ne 0 ] && [ "$EVIDENCE_ONLY" = true ]; then
             echo "::warning title=$LANE is evidence-only::bazel exited $rc; not gating (integration until G3)"
@@ -1096,7 +1107,7 @@ jobs:
       # the runner, Bazelisk and LLVM caches.
       - name: Prune the fork disk cache
         id: disk-cache-prune
-        if: always() && needs.rbe.outputs.mode == 'local' && startsWith(matrix.lane, 'unit') && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.disk-cache.outputs.cache-hit != 'true'
+        if: always() && steps.disk-cache.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.disk-cache.outputs.cache-hit != 'true'
         env:
           LANE: ${{ matrix.lane }}
           OUTCOME: ${{ steps.test.outcome }}

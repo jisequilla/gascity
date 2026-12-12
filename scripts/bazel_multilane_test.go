@@ -2289,9 +2289,9 @@ func TestBazelSplitStrictLaneGates(t *testing.T) {
 func TestForkLocalUnitPartitionsCoverEverything(t *testing.T) {
 	wf := readMultiLaneWorkflow(t)
 	step := multiLaneRBEStep(t, wf, "lanes")
-	raw, err := multiLaneLanes(t, step.Run, "push", "local", "false")
+	raw, _, out, err := multiLaneLanesFull(t, step.Run, "push", "local", "false", "")
 	if err != nil {
-		t.Fatalf("Lanes step (push, mode local) failed: %v\n%s", err, raw)
+		t.Fatalf("Lanes step (push, mode local) failed: %v\n%s", err, out)
 	}
 	var entries []map[string]any
 	if err := json.Unmarshal([]byte(raw), &entries); err != nil {
@@ -2476,6 +2476,9 @@ func TestForkLocalDiskCache(t *testing.T) {
 						"github.event_name":                  event,
 						"github.ref":                         "refs/heads/main",
 						"steps.disk-cache.outputs.cache-hit": hit,
+					}
+					if mode == "local" && strings.HasPrefix(lane, "unit") {
+						ctx["steps.disk-cache.outcome"] = "success"
 					}
 					unitLane := strconv.FormatBool(strings.HasPrefix(lane, "unit"))
 					ifOf := func(s multiLaneStep) string {
