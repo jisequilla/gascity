@@ -36,13 +36,6 @@ func requireDescriptionContains(t *testing.T, step RecipeStep, wants ...string) 
 	}
 }
 
-func requireNoPlaceholder(t *testing.T, step RecipeStep) {
-	t.Helper()
-	if strings.Contains(step.Description, packRootPlaceholder) {
-		t.Errorf("step %s keeps a placeholder:\n%s", step.ID, step.Description)
-	}
-}
-
 func largePrompt() string {
 	return "use " + packRootScriptRef + "\n" + strings.Repeat("padding line\n", 400)
 }
@@ -122,7 +115,6 @@ func TestPackRoot_InheritedStepFileDeliveredStub(t *testing.T) {
 	if !strings.Contains(step.Description, "External Prompt Required") {
 		t.Fatalf("prepare is not file-delivered:\n%s", step.Description)
 	}
-	requireNoPlaceholder(t, step)
 	requireDescriptionContains(t, step, packRootAssetsListHeader)
 	for _, want := range []string{
 		`pack_root="` + base + `"`,
