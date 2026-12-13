@@ -300,6 +300,66 @@ callers must not supply them
   `deprecated in formulas v2 and removed next release; migrate to the
   convoy_id work-bead derivation (gastownhall/gascity#2941)`.
 
+#### `{{pack_root}}`
+
+Step prompts in a pack point at the pack's own scripts with
+`{{pack_root}}/assets/<rel>`. The compiler renders the placeholder in step
+descriptions, inline or from a `description_file`, so the agent receives an
+absolute path and never has to guess which copy of the pack to use. Rendering
+applies to every formula contract and does not depend on prompt size.
+
+A formula layer's root is the parent directory of the layer directory
+(`Dir(layer)`), whatever the layer is named: a pack's `formulas/` and a city
+or rig `formulas_dir` of any name are treated alike. Layer order is the one
+section 1.1 defines.
+
+| Reference in the prompt | Renders as |
+|---|---|
+| `{{pack_root}}/assets/<rel>` | `assets/<rel>` in the highest-priority layer that ships it, as an absolute path |
+| `{{pack_root}}` alone, or followed by a path outside `assets/` | The step's own root: the root of the layer that supplied the step's prompt |
+
+Resolution is per asset, the way check scripts resolve. A city that shadows
+only a step's prompt therefore still gets the pack's scripts, and a city that
+also ships a script gets the city's copy. Different references in one prompt
+may resolve to different layers.
+
+A step inherited through `extends` starts from the layer that supplied its
+text, not from the extending formula's layer. An inherited step of
+`superpowers-implementation` whose prompt comes from the `gascity` pack
+starts from the `gascity` pack. A step the extending formula declares or
+overrides starts from the extending formula's own layer. A pack formula
+symlinked into a city `formulas/` directory reports the pack that holds the
+real file.
+
+Prompts larger than 4096 bytes are delivered as a generated stub that names
+the prompt file (section 1.8). The file keeps its literal placeholder, so the
+stub carries the resolution instead:
+
+- The `pack_root` line under "Formula Variables" shows the step's own root.
+- A "Resolved pack assets" list gives one line per distinct
+  `{{pack_root}}/assets/<rel>` reference in the file, with the absolute path
+  that reference resolves to, or `unresolved`.
+
+A prompt receives the same paths whether gc inlines it or delivers it as a
+stub.
+
+An explicit `pack_root` value wins. A `[vars.pack_root]` declaration (with a
+default), a rig `formula_vars` entry, or a caller `--var pack_root=...`
+renders through ordinary variable substitution, and gc derives nothing over
+it.
+
+A reference that cannot be resolved (no layer ships the asset, or the step
+has no determinable root) keeps its literal `{{pack_root}}` text. Compilation
+still succeeds, and gc logs a warning naming the formula, the step and the
+reference.
+
+Each step bead whose root is determinable carries `gc.pack_root`, the root of
+the layer that supplied the step's own prompt. It is the value the bare
+placeholder and the stub's `pack_root` line render. It is not a promise that
+every referenced asset lives under it: when a higher layer ships an asset,
+the rendered path points there while `gc.pack_root` stays the prompt's root.
+An explicit `pack_root` value is not mirrored into `gc.pack_root`.
+
 ### 1.5. Conditions
 
 A step `condition` is a compile-time include/exclude filter evaluated
