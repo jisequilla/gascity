@@ -929,8 +929,13 @@ func (p *Parser) resolveDescriptionFiles(steps []*Step, baseDir string, strict b
 		if step == nil {
 			continue
 		}
+		step.PackRoot = filepath.Dir(baseDir)
+		step.PackRootRefs = nil
 		if step.DescriptionFile != "" {
-			data, path, err := p.readDescriptionFile(step.DescriptionFile, baseDir)
+			data, path, layerRoot, err := p.readDescriptionFile(step.DescriptionFile, baseDir)
+			if layerRoot != "" {
+				step.PackRoot = layerRoot
+			}
 			if err != nil {
 				if strict {
 					return fmt.Errorf("%s: %w", step.DescriptionFile, err)
@@ -943,6 +948,7 @@ func (p *Parser) resolveDescriptionFiles(steps []*Step, baseDir string, strict b
 					// templates, loop bodies) can recognize this stub and
 					// leave its embedded path untouched (gastownhall/gascity#4860).
 					step.DescriptionFileResolvedPath = path
+					step.PackRootRefs = packRootAssetRefs(data)
 				} else {
 					step.Description = string(data)
 					step.DescriptionFileResolvedPath = ""
@@ -962,10 +968,13 @@ func (p *Parser) resolveDescriptionFiles(steps []*Step, baseDir string, strict b
 	return nil
 }
 
-func (p *Parser) readDescriptionFile(rawPath, baseDir string) ([]byte, string, error) {
-	if winner, ok := p.winningAssetPath(rawPath); ok {
+// readDescriptionFile reads a description_file and reports the root of the
+// layer that supplied it: the winning layer for the documented ../assets/ form,
+// the formula's own layer root otherwise.
+func (p *Parser) readDescriptionFile(rawPath, baseDir string) ([]byte, string, string, error) {
+	if layerRoot, winner, ok := p.winningAssetLayer(rawPath); ok {
 		data, err := p.source.ReadFile(winner)
-		return data, winner, err
+		return data, winner, layerRoot, err
 	}
 
 	path := rawPath
@@ -973,7 +982,7 @@ func (p *Parser) readDescriptionFile(rawPath, baseDir string) ([]byte, string, e
 		path = filepath.Join(baseDir, path)
 	}
 	data, err := p.source.ReadFile(path)
-	return data, path, err
+	return data, path, filepath.Dir(baseDir), err
 }
 
 // winningAssetPath resolves a documented "../assets/<rel>" reference to the
@@ -982,21 +991,28 @@ func (p *Parser) readDescriptionFile(rawPath, baseDir string) ([]byte, string, e
 // shadowing rule description_file assets use. Returns ("", false) when rawPath
 // is not in the ../assets/ form or no layer ships the asset.
 func (p *Parser) winningAssetPath(rawPath string) (string, bool) {
+	_, winner, ok := p.winningAssetLayer(rawPath)
+	return winner, ok
+}
+
+// winningAssetLayer is winningAssetPath that also returns the root of the
+// winning layer (Dir of the layer directory, whatever the directory is named).
+func (p *Parser) winningAssetLayer(rawPath string) (layerRoot, path string, ok bool) {
 	assetRel, ok := descriptionAssetRelPath(rawPath)
 	if !ok {
-		return "", false
+		return "", "", false
 	}
-	var winner string
 	for _, layer := range p.searchPaths {
-		candidate := filepath.Join(filepath.Dir(layer), "assets", filepath.FromSlash(assetRel))
+		root := filepath.Dir(layer)
+		candidate := filepath.Join(root, "assets", filepath.FromSlash(assetRel))
 		if p.source.Stat(candidate) {
-			winner = candidate
+			layerRoot, path = root, candidate
 		}
 	}
-	if winner == "" {
-		return "", false
+	if path == "" {
+		return "", "", false
 	}
-	return winner, true
+	return layerRoot, path, true
 }
 
 // resolveCheckPaths walks steps (and their children and loop bodies) and
@@ -1180,7 +1196,7 @@ func rejectUnresolvedDescriptionFiles(steps []*Step, prefix string) error {
 	return nil
 }
 
-// SetSourceInfo populates the SourceFormula and SourcePath fields on each
+// SetSourceInfo populates the SourceFormula and SourceLocation fields on each
 // step in the formula, recording the originating formula name and step path.
 func SetSourceInfo(formula *Formula) {
 	setSourceInfoRecursive(formula.Steps, formula.Formula, "steps")

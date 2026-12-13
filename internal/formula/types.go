@@ -354,6 +354,20 @@ type Step struct {
 	// (e.g. an asset shipped under a literal "{target}.md" filename) gets
 	// corrupted by the same substitution pass (gastownhall/gascity#4860).
 	DescriptionFileResolvedPath string `json:"-"` // Internal only, not serialized to JSON
+
+	// PackRoot is the absolute root (Dir of the formula layer) of the layer
+	// that supplied this step's own prompt text: the layer shipping the
+	// description_file that won layer resolution, or the layer holding the
+	// formula file for an inline description. Inherited steps keep the root
+	// of the formula that defined them, so an extending formula's inherited
+	// step points at the base pack. Empty when it cannot be determined.
+	PackRoot string `json:"-"` // Internal only, not serialized to JSON
+
+	// PackRootRefs lists the distinct <rel> values of
+	// {{pack_root}}/assets/<rel> references found in an oversized
+	// description_file's bytes. The generated stub does not carry the file
+	// text, so the references are recorded at parse time for the render pass.
+	PackRootRefs []string `json:"-"` // Internal only, not serialized to JSON
 }
 
 // DrainSpec defines a graph.v2 drain control step.
