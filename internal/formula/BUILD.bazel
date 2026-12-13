@@ -53,6 +53,7 @@ go_test(
         "graph_test.go",
         "graphv2_validation_test.go",
         "packroot_stamp_test.go",
+        "packroot_test.go",
         "parser_test.go",
         "ralph_iteration_test.go",
         "ralph_test.go",

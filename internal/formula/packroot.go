@@ -1,13 +1,24 @@
 package formula
 
 import (
+	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 )
 
+const (
+	packRootPlaceholder      = "{{pack_root}}"
+	packRootAssetsListHeader = "## Resolved pack assets"
+)
+
 // packRootAssetRef matches {{pack_root}}/assets/<rel> and captures <rel>.
 var packRootAssetRef = regexp.MustCompile("\\{\\{pack_root\\}\\}/assets/([^\\s\"'`)\\]}<>]+)")
+
+// packRootReference matches a {{pack_root}} placeholder and, when it is
+// followed by /assets/<rel>, captures <rel>.
+var packRootReference = regexp.MustCompile("\\{\\{pack_root\\}\\}(?:/assets/([^\\s\"'`)\\]}<>]+))?")
 
 // packRootAssetRefs returns the distinct <rel> values of every
 // {{pack_root}}/assets/<rel> reference in text, in first-seen order, with
@@ -21,4 +32,122 @@ func packRootAssetRefs(text []byte) []string {
 		}
 	}
 	return refs
+}
+
+// resolvePackRootAsset returns the absolute path of assets/<rel> in the
+// highest-priority formula layer that ships it, the same per-asset order check
+// scripts use. When no layer ships it, it falls back to startRoot/assets/<rel>
+// if that file exists, so a formula parsed outside its layer set still
+// resolves its own pack. Only searchPaths layers and startRoot are consulted.
+// A rel that is empty or escapes assets/ is unresolved.
+func (p *Parser) resolvePackRootAsset(startRoot, rel string) (string, bool) {
+	assetPath := "../assets/" + rel
+	cleanRel, ok := descriptionAssetRelPath(assetPath)
+	if !ok {
+		return "", false
+	}
+	if winner, ok := p.winningAssetPath(assetPath); ok {
+		return winner, true
+	}
+	if startRoot == "" {
+		return "", false
+	}
+	candidate := filepath.Join(startRoot, "assets", filepath.FromSlash(cleanRel))
+	if p.source.Stat(candidate) {
+		return candidate, true
+	}
+	return "", false
+}
+
+// renderPackRoot renders {{pack_root}} in the description of every step, its
+// children and its loop body. Each {{pack_root}}/assets/<rel> becomes the
+// resolved asset path; any other {{pack_root}} becomes the step's own PackRoot.
+// A file-delivered stub also gets a "Resolved pack assets" list for the
+// references recorded in PackRootRefs. A reference that cannot be resolved
+// keeps its placeholder and is reported once per step through warn. When vars
+// holds an explicit pack_root the pass leaves every step untouched.
+func (p *Parser) renderPackRoot(steps []*Step, formulaName string, vars map[string]string, warn func(string)) {
+	if _, explicit := vars["pack_root"]; explicit {
+		return
+	}
+	if warn == nil {
+		warn = func(string) {}
+	}
+	p.renderPackRootSteps(steps, formulaName, warn)
+}
+
+func (p *Parser) renderPackRootSteps(steps []*Step, formulaName string, warn func(string)) {
+	for _, step := range steps {
+		if step == nil {
+			continue
+		}
+		p.renderPackRootStep(step, formulaName, warn)
+		p.renderPackRootSteps(step.Children, formulaName, warn)
+		if step.Loop != nil {
+			p.renderPackRootSteps(step.Loop.Body, formulaName, warn)
+		}
+	}
+}
+
+func (p *Parser) renderPackRootStep(step *Step, formulaName string, warn func(string)) {
+	isStub := step.DescriptionFileResolvedPath != ""
+	listRefs := isStub && len(step.PackRootRefs) > 0 && !strings.Contains(step.Description, packRootAssetsListHeader)
+	if !strings.Contains(step.Description, packRootPlaceholder) && !listRefs {
+		return
+	}
+	warned := map[string]bool{}
+	warnUnresolved := func(ref, reason string) {
+		if warned[ref] {
+			return
+		}
+		warned[ref] = true
+		warn(fmt.Sprintf("formula %q step %q: unresolved {{pack_root}} reference %q (%s); placeholder kept", formulaName, step.ID, ref, reason))
+	}
+	const noLayer = "no formula layer ships it"
+
+	step.Description = packRootReference.ReplaceAllStringFunc(step.Description, func(match string) string {
+		sub := packRootReference.FindStringSubmatch(match)
+		if sub[1] == "" {
+			if step.PackRoot == "" {
+				warnUnresolved(packRootPlaceholder, "step has no determinable pack root")
+				return match
+			}
+			return step.PackRoot
+		}
+		rel := strings.TrimRight(sub[1], ".,;:")
+		suffix := sub[1][len(rel):]
+		if path, ok := p.resolvePackRootAsset(step.PackRoot, rel); ok {
+			return path + suffix
+		}
+		warnUnresolved(packRootPlaceholder+"/assets/"+rel, noLayer)
+		return match
+	})
+
+	if listRefs {
+		step.Description = appendResolvedPackAssets(step.Description, step.PackRootRefs, func(rel string) (string, bool) {
+			path, ok := p.resolvePackRootAsset(step.PackRoot, rel)
+			if !ok {
+				warnUnresolved(packRootPlaceholder+"/assets/"+rel, noLayer)
+			}
+			return path, ok
+		})
+	}
+}
+
+func appendResolvedPackAssets(description string, refs []string, resolve func(rel string) (string, bool)) string {
+	var b strings.Builder
+	b.WriteString(description)
+	if !strings.HasSuffix(description, "\n") {
+		b.WriteString("\n")
+	}
+	b.WriteString("\n" + packRootAssetsListHeader + "\n\n")
+	for _, rel := range refs {
+		ref := packRootPlaceholder + "/assets/" + rel
+		if path, ok := resolve(rel); ok {
+			fmt.Fprintf(&b, "- `%s` -> `%s`\n", ref, path)
+		} else {
+			fmt.Fprintf(&b, "- `%s` -> unresolved\n", ref)
+		}
+	}
+	return b.String()
 }
