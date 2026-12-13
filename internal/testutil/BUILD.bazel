@@ -3,6 +3,7 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "testutil",
     srcs = [
+        "deadline_factor.go",
         "dolt.go",
         "failure_artifacts.go",
         "flock_linux.go",
@@ -23,6 +24,7 @@ go_library(
 go_test(
     name = "testutil_test",
     srcs = [
+        "deadline_factor_test.go",
         "dolt_test.go",
         "failure_artifacts_test.go",
         "loopback_probe_test.go",
