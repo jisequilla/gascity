@@ -2,6 +2,7 @@ package formula
 
 import (
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -74,6 +75,17 @@ func (p *Parser) renderPackRoot(steps []*Step, formulaName string, vars map[stri
 		warn = func(string) {}
 	}
 	p.renderPackRootSteps(steps, formulaName, warn)
+}
+
+// renderPackRootWarned runs renderPackRoot, logs every warning and returns
+// them so the caller can attach them to the compiled recipe.
+func (p *Parser) renderPackRootWarned(steps []*Step, formulaName string, vars map[string]string) []string {
+	var warnings []string
+	p.renderPackRoot(steps, formulaName, vars, func(w string) {
+		slog.Warn(w)
+		warnings = append(warnings, w)
+	})
+	return warnings
 }
 
 func (p *Parser) renderPackRootSteps(steps []*Step, formulaName string, warn func(string)) {

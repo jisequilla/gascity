@@ -151,6 +151,8 @@ func compileFormula(name string, searchPaths []string, vars map[string]string, v
 		resolved.Steps = filteredSteps
 	}
 
+	warnings := parser.renderPackRootWarned(resolved.Steps, resolved.Formula, compileVars)
+
 	if err := addFormulaCompilerConstraints(resolved, composedRequirements); err != nil {
 		return nil, err
 	}
@@ -201,7 +203,12 @@ func compileFormula(name string, searchPaths []string, vars map[string]string, v
 	}
 
 	// Stage 13: Flatten to Recipe
-	return toRecipeWithGraph(resolved, graphWorkflow)
+	recipe, err := toRecipeWithGraph(resolved, graphWorkflow)
+	if err != nil {
+		return nil, err
+	}
+	recipe.Warnings = warnings
+	return recipe, nil
 }
 
 func loadResolvedAspectFormula(parser *Parser, name string, collectRequirements formulaRequirementCollector) (*Formula, error) {

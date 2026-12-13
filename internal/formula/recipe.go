@@ -52,6 +52,10 @@ type Recipe struct {
 
 	// FormulaSource is the file path from which the formula was loaded.
 	FormulaSource string
+
+	// Warnings lists non-fatal compile findings, such as a {{pack_root}}
+	// reference that no formula layer ships. Each entry is also logged.
+	Warnings []string
 }
 
 // RecipeStep represents a single step in a compiled recipe.

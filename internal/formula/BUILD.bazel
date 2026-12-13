@@ -44,6 +44,7 @@ go_test(
     srcs = [
         "advice_test.go",
         "check_path_resolve_test.go",
+        "compile_packroot_test.go",
         "compile_test.go",
         "condition_test.go",
         "controlflow_test.go",

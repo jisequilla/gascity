@@ -110,6 +110,8 @@ func CompileExpansionFragment(_ context.Context, name string, searchPaths []stri
 	}
 	resolved.Steps = filteredSteps
 
+	parser.renderPackRootWarned(resolved.Steps, resolved.Formula, expansionVars)
+
 	if err := addFormulaCompilerConstraints(resolved, composedRequirements); err != nil {
 		return nil, err
 	}
