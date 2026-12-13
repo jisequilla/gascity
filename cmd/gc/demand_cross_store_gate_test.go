@@ -192,6 +192,7 @@ func TestSplitCityV2DemandIsGatedOffThePassUnderSlowReads(t *testing.T) {
 // records the cut-off read as a timeout and the leg goes missing.
 func splitCityV2DemandIsGatedOffThePass(t *testing.T, readStall time.Duration) {
 	t.Helper()
+	scaleCrossStoreGateDeadline(t)
 	cityPath := t.TempDir()
 	maxSessions, minSessions := 5, 0
 	cfg := &config.City{
