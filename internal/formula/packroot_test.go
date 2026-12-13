@@ -156,8 +156,10 @@ func TestPackRoot_StubListsResolvedAssetsAndKeepsResolvedPath(t *testing.T) {
 	l := newPackRootLayers(t, "formulas")
 	stub := descriptionFileReferenceDescription("../assets/p.md", "/x/p.md", 5000, nil,
 		[]byte("{{pack_root}}/assets/scripts/x.py {{pack_root}}/assets/scripts/missing.py"))
-	step := &Step{ID: "s", PackRoot: l.pack, Description: stub, DescriptionFileResolvedPath: "/x/p.md",
-		PackRootRefs: []string{"scripts/x.py", "scripts/missing.py"}}
+	step := &Step{
+		ID: "s", PackRoot: l.pack, Description: stub, DescriptionFileResolvedPath: "/x/p.md",
+		PackRootRefs: []string{"scripts/x.py", "scripts/missing.py"},
+	}
 	w := renderOne(t, l.parser, step, nil)
 	if step.DescriptionFileResolvedPath != "/x/p.md" || !strings.Contains(step.Description, "Resolved prompt file: `/x/p.md`") {
 		t.Fatalf("stub identity lost: %q / %q", step.DescriptionFileResolvedPath, step.Description)
@@ -185,11 +187,88 @@ func TestPackRoot_SizeIndependent(t *testing.T) {
 	if len(content) <= descriptionFileInlineMaxBytes {
 		t.Fatal("fixture not over the inline limit")
 	}
-	big := &Step{ID: "s", PackRoot: l.pack, DescriptionFileResolvedPath: "/x/p.md",
+	big := &Step{
+		ID: "s", PackRoot: l.pack, DescriptionFileResolvedPath: "/x/p.md",
 		Description:  descriptionFileReferenceDescription("../assets/p.md", "/x/p.md", len(content), nil, []byte(content)),
-		PackRootRefs: packRootAssetRefs([]byte(content))}
+		PackRootRefs: packRootAssetRefs([]byte(content)),
+	}
 	renderOne(t, l.parser, big, nil)
 	if !strings.Contains(big.Description, "-> `"+small.Description+"`") {
 		t.Errorf("stub did not resolve to inline value %q:\n%s", small.Description, big.Description)
+	}
+}
+
+func TestPackRoot_DirectoryReferenceKeepsSeparator(t *testing.T) {
+	l := newPackRootLayers(t, "formulas")
+	step := &Step{ID: "s", PackRoot: l.pack, Description: "ls {{pack_root}}/assets/scripts/<script>"}
+	renderOne(t, l.parser, step, nil)
+	want := "ls " + filepath.Join(l.pack, "assets", "scripts") + "/<script>"
+	if step.Description != want {
+		t.Fatalf("Description = %q, want %q", step.Description, want)
+	}
+}
+
+func TestPackRoot_RelativeAndTrailingSlashLayersYieldAbsoluteRoots(t *testing.T) {
+	tmp := t.TempDir()
+	writePackRootFile(t, filepath.Join(tmp, "pack", "formulas", "keep"), "")
+	writePackRootFile(t, filepath.Join(tmp, "pack", "assets", "scripts", "x.py"), "x")
+	t.Chdir(tmp)
+	for name, layer := range map[string]string{
+		"relative":       filepath.Join("pack", "formulas"),
+		"dot-relative":   "./pack/formulas",
+		"trailing-slash": filepath.Join(tmp, "pack", "formulas") + string(filepath.Separator),
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := NewParser(layer)
+			root, path, ok := p.winningAssetLayer("../assets/scripts/x.py")
+			if !ok {
+				t.Fatal("asset not resolved")
+			}
+			if !filepath.IsAbs(root) || !filepath.IsAbs(path) {
+				t.Fatalf("root = %q, path = %q, want absolute", root, path)
+			}
+			assertSamePath(t, "root", root, filepath.Join(tmp, "pack"))
+			assertSamePath(t, "path", path, filepath.Join(tmp, "pack", "assets", "scripts", "x.py"))
+		})
+	}
+}
+
+func TestPackRoot_ExpansionForwardsTargetPackRootAndRefs(t *testing.T) {
+	packA := filepath.Join(t.TempDir(), "a")
+	packB := filepath.Join(t.TempDir(), "b")
+	writePackRootFile(t, filepath.Join(packA, "formulas", "keep"), "")
+	writePackRootFile(t, filepath.Join(packB, "formulas", "keep"), "")
+	writePackRootFile(t, filepath.Join(packA, "assets", "scripts", "x.py"), "a")
+	p := NewParser(filepath.Join(packA, "formulas"), filepath.Join(packB, "formulas"))
+
+	inline := &Step{ID: "t", PackRoot: packA, Description: "run {{pack_root}}/assets/scripts/x.py"}
+	tmpl := []*Step{{ID: "{target}.w", PackRoot: packB, Description: "{target.description}"}}
+	out, err := expandStep(inline, tmpl, 0, nil)
+	if err != nil {
+		t.Fatalf("expandStep: %v", err)
+	}
+	if out[0].PackRoot != packA {
+		t.Fatalf("PackRoot = %q, want target's %q", out[0].PackRoot, packA)
+	}
+
+	content := "{{pack_root}}/assets/scripts/x.py {{pack_root}}/assets/scripts/missing.py\n" + strings.Repeat("padding\n", 600)
+	stub := &Step{
+		ID: "t", PackRoot: packA, DescriptionFileResolvedPath: "/x/p.md",
+		Description:  descriptionFileReferenceDescription("../assets/p.md", "/x/p.md", len(content), nil, []byte(content)),
+		PackRootRefs: packRootAssetRefs([]byte(content)),
+	}
+	out, err = expandStep(stub, tmpl, 0, nil)
+	if err != nil {
+		t.Fatalf("expandStep stub: %v", err)
+	}
+	w := renderOne(t, p, out[0], nil)
+	if !strings.Contains(out[0].Description, `pack_root="`+packA+`"`) {
+		t.Errorf("stub pack_root is not the target's:\n%s", out[0].Description)
+	}
+	if !strings.Contains(out[0].Description, "-> `"+filepath.Join(packA, "assets", "scripts", "x.py")+"`") {
+		t.Errorf("resolved list missing the winning script:\n%s", out[0].Description)
+	}
+	if len(w) != 1 || !strings.Contains(w[0], "scripts/missing.py") {
+		t.Errorf("warnings = %v, want one for missing.py", w)
 	}
 }

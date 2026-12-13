@@ -343,6 +343,15 @@ stub carries the resolution instead:
 A prompt receives the same paths whether gc inlines it or delivers it as a
 stub.
 
+An expansion template step whose description forwards `{target.description}`
+takes the target step's root, and for a stub its `{{pack_root}}` references,
+for the whole description, including any text the template adds around the
+forwarded prompt.
+
+Advice step text is not rendered: an advice step carries no root, so a
+`{{pack_root}}` reference in it keeps its literal text, logs a warning, and
+the step bead has no `gc.pack_root`.
+
 An explicit `pack_root` value wins. A `[vars.pack_root]` declaration (with a
 default), a rig `formula_vars` entry, or a caller `--var pack_root=...`
 renders through ordinary variable substitution, and gc derives nothing over

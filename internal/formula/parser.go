@@ -929,7 +929,7 @@ func (p *Parser) resolveDescriptionFiles(steps []*Step, baseDir string, strict b
 		if step == nil {
 			continue
 		}
-		step.PackRoot = filepath.Dir(baseDir)
+		step.PackRoot = filepath.Dir(absoluteLayer(baseDir))
 		step.PackRootRefs = nil
 		if step.DescriptionFile != "" {
 			data, path, layerRoot, err := p.readDescriptionFile(step.DescriptionFile, baseDir)
@@ -995,6 +995,15 @@ func (p *Parser) winningAssetPath(rawPath string) (string, bool) {
 	return winner, ok
 }
 
+// absoluteLayer returns layer as a clean absolute path so roots derived from it
+// are absolute and a trailing separator does not shift Dir.
+func absoluteLayer(layer string) string {
+	if abs, err := filepath.Abs(layer); err == nil {
+		return abs
+	}
+	return filepath.Clean(layer)
+}
+
 // winningAssetLayer is winningAssetPath that also returns the root of the
 // winning layer (Dir of the layer directory, whatever the directory is named).
 func (p *Parser) winningAssetLayer(rawPath string) (layerRoot, path string, ok bool) {
@@ -1003,7 +1012,7 @@ func (p *Parser) winningAssetLayer(rawPath string) (layerRoot, path string, ok b
 		return "", "", false
 	}
 	for _, layer := range p.searchPaths {
-		root := filepath.Dir(layer)
+		root := filepath.Dir(absoluteLayer(layer))
 		candidate := filepath.Join(root, "assets", filepath.FromSlash(assetRel))
 		if p.source.Stat(candidate) {
 			layerRoot, path = root, candidate

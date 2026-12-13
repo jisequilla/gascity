@@ -129,6 +129,9 @@ func (p *Parser) renderPackRootStep(step *Step, formulaName string, warn func(st
 		rel := strings.TrimRight(sub[1], ".,;:")
 		suffix := sub[1][len(rel):]
 		if path, ok := p.resolvePackRootAsset(step.PackRoot, rel); ok {
+			if strings.HasSuffix(rel, "/") {
+				suffix = "/" + suffix
+			}
 			return path + suffix
 		}
 		warnUnresolved(packRootPlaceholder+"/assets/"+rel, noLayer)

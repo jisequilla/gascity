@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/gastownhall/gascity/internal/beadmeta"
 )
 
 func packRootCompileFixture(t *testing.T, contract, description string) (formulasDir, packDir string) {
@@ -117,6 +119,66 @@ description = "ok {{pack_root}}/assets/scripts/x.py bad {{pack_root}}/assets/scr
 	}
 	want := "ok " + filepath.Join(packDir, "assets", "scripts", "x.py") + " bad {{pack_root}}/assets/scripts/missing.py"
 	assertDescriptionWithPack(t, frag.Steps[0].Description, want, packDir)
+}
+
+func TestCompileExpansionFragmentPackRoot_ExplicitValueIsNotMangledOrMirrored(t *testing.T) {
+	enableV2ForTest(t)
+	packDir := t.TempDir()
+	formulasDir := filepath.Join(packDir, "formulas")
+	writePackRootFile(t, filepath.Join(formulasDir, "exp.toml"), `
+formula = "exp"
+type = "expansion"
+version = 1
+
+[vars.pack_root]
+description = "explicit pack root"
+default = "/declared/root"
+
+[[template]]
+id = "{target}.step"
+title = "Step"
+description = "run {{pack_root}}/assets/scripts/x.py"
+`)
+	for name, vars := range map[string]map[string]string{
+		"declared default": nil,
+		"caller override":  {"pack_root": "/caller/root"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			frag, err := CompileExpansionFragment(context.Background(), "exp", []string{formulasDir}, &Step{ID: "t", Title: "T"}, vars)
+			if err != nil {
+				t.Fatalf("CompileExpansionFragment: %v", err)
+			}
+			step := frag.Steps[0]
+			if want := "run {{pack_root}}/assets/scripts/x.py"; step.Description != want {
+				t.Fatalf("Description = %q, want %q", step.Description, want)
+			}
+			if got, ok := step.Metadata[beadmeta.PackRootMetadataKey]; ok {
+				t.Fatalf("gc.pack_root = %q, want absent for an explicit pack_root", got)
+			}
+		})
+	}
+}
+
+func TestCompileExpansionFragmentPackRoot_ReturnsWarnings(t *testing.T) {
+	enableV2ForTest(t)
+	formulasDir := filepath.Join(t.TempDir(), "formulas")
+	writePackRootFile(t, filepath.Join(formulasDir, "exp.toml"), `
+formula = "exp"
+type = "expansion"
+version = 1
+
+[[template]]
+id = "{target}.step"
+title = "Step"
+description = "bad {{pack_root}}/assets/scripts/missing.py"
+`)
+	frag, err := CompileExpansionFragment(context.Background(), "exp", []string{formulasDir}, &Step{ID: "t", Title: "T"}, nil)
+	if err != nil {
+		t.Fatalf("CompileExpansionFragment: %v", err)
+	}
+	if len(frag.Warnings) != 1 || !strings.Contains(frag.Warnings[0], "scripts/missing.py") {
+		t.Fatalf("Warnings = %v, want one for missing.py", frag.Warnings)
+	}
 }
 
 // assertDescriptionWithPack compares got with want, accepting the pack directory

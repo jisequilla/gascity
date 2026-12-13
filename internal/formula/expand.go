@@ -17,6 +17,7 @@ package formula
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -286,6 +287,35 @@ func substituteResolvedStubVars(value string, vars map[string]string) string {
 	return protected
 }
 
+// substituteSingleBraceVars substitutes {name} placeholders and leaves every
+// {{name}} span untouched, so a later pass still sees the double-brace form.
+func substituteSingleBraceVars(value string, vars map[string]string) string {
+	var spans []string
+	protected := varPattern.ReplaceAllStringFunc(value, func(match string) string {
+		spans = append(spans, match)
+		return fmt.Sprintf("\x00gc-double-brace-var-%d\x00", len(spans)-1)
+	})
+	protected = substituteVars(protected, vars)
+	for i, span := range spans {
+		protected = strings.ReplaceAll(protected, fmt.Sprintf("\x00gc-double-brace-var-%d\x00", i), span)
+	}
+	return protected
+}
+
+// forwardTargetPackRoot makes an expanded step that forwards the target's
+// prompt through {target.description} resolve {{pack_root}} against the
+// target's pack. A template that mixes its own text with the forwarded prompt
+// takes the target's root for the whole description.
+func forwardTargetPackRoot(expanded, tmpl, target *Step) {
+	if !strings.Contains(tmpl.Description, "{target.description}") || target.PackRoot == "" {
+		return
+	}
+	expanded.PackRoot = target.PackRoot
+	if tmpl.DescriptionFileResolvedPath == "" {
+		expanded.PackRootRefs = slices.Clone(target.PackRootRefs)
+	}
+}
+
 // substituteExpandedDescription expands all non-path portions of a template
 // description and carries the protected path through target-description
 // composition so a later expansion can protect it again.
@@ -311,7 +341,7 @@ func substituteExpandedDescription(tmpl, target *Step, vars map[string]string) (
 			if tmpl.DescriptionFileResolvedPath != "" || carriesResolvedTargetDescription {
 				return substituteResolvedStubVars(value, vars)
 			}
-			return substituteVars(value, vars)
+			return substituteSingleBraceVars(value, vars)
 		},
 	)
 	description = strings.ReplaceAll(description, targetPathToken, target.DescriptionFileResolvedPath)
@@ -341,6 +371,7 @@ func expandStep(target *Step, template []*Step, depth int, vars map[string]strin
 		expanded.ID = substituteVars(substituteTargetPlaceholders(tmpl.ID, target), vars)
 		expanded.Title = substituteVars(substituteTargetPlaceholders(tmpl.Title, target), vars)
 		expanded.Description, expanded.DescriptionFileResolvedPath = substituteExpandedDescription(tmpl, target, vars)
+		forwardTargetPackRoot(expanded, tmpl, target)
 		expanded.Notes = substituteVars(substituteTargetPlaceholders(tmpl.Notes, target), vars)
 		expanded.Assignee = substituteVars(tmpl.Assignee, vars)
 		// Keep condition expressions intact for the normal condition-filtering
