@@ -25,6 +25,7 @@ import (
 	"github.com/gastownhall/gascity/internal/events"
 	"github.com/gastownhall/gascity/internal/reconcilekey"
 	"github.com/gastownhall/gascity/internal/session"
+	"github.com/gastownhall/gascity/internal/testutil"
 	beadslib "github.com/steveyegge/beads"
 	"github.com/steveyegge/beads/journalops"
 )
@@ -1958,7 +1959,7 @@ func runLedgerFeedOverEmbeddedDolt(t *testing.T, hooks ledgerFeedHooks, slow *at
 	if len(entries) != 1 || entries[0].feed == nil || entries[0].feed.late {
 		t.Fatalf("entries = %+v, want one baselined feed", entries)
 	}
-	waitForLedgerFeed(t, 10*time.Second, cache.IsLive, "the cache to go live")
+	waitForLedgerFeed(t, testutil.ScaleDeadline(t, 10*time.Second), cache.IsLive, "the cache to go live")
 	drain := func() int {
 		n := 0
 		for {
@@ -1994,7 +1995,7 @@ func runLedgerFeedOverEmbeddedDolt(t *testing.T, hooks ledgerFeedHooks, slow *at
 			t.Fatalf("cache Close: %v", err)
 		}
 	}
-	waitForLedgerFeed(t, 20*time.Second, func() bool {
+	waitForLedgerFeed(t, testutil.ScaleDeadline(t, 20*time.Second), func() bool {
 		st := feed.status(time.Now())
 		return st.Head >= head0+20 && st.Seq == st.Head && st.PendingRetries == 0
 	}, "the feed to read back the cache's own writes")
@@ -2016,7 +2017,7 @@ func runLedgerFeedOverEmbeddedDolt(t *testing.T, hooks ledgerFeedHooks, slow *at
 	if err != nil {
 		t.Fatalf("backing Create: %v", err)
 	}
-	awaitCond(t, func() bool {
+	awaitCondWithin(t, testutil.ScaleDeadline(t, hangBudget), func() bool {
 		got, err := cache.Get(row.ID)
 		return err == nil && got.Status == "open" && slices.Contains(lockedBeadEventsFor(t, ep, row.ID), events.BeadCreated+"/"+cacheReconcileActor)
 	}, "the out-of-band create to reach the cache")
@@ -2026,7 +2027,7 @@ func runLedgerFeedOverEmbeddedDolt(t *testing.T, hooks ledgerFeedHooks, slow *at
 	if err := native.Close(row.ID); err != nil {
 		t.Fatalf("backing Close: %v", err)
 	}
-	awaitCond(t, func() bool {
+	awaitCondWithin(t, testutil.ScaleDeadline(t, hangBudget), func() bool {
 		return slices.Contains(lockedBeadEventsFor(t, ep, row.ID), events.BeadClosed+"/"+cacheReconcileActor)
 	}, "the out-of-band close to reach the cache")
 	if n := drain(); n == 0 {
