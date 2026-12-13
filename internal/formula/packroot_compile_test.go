@@ -140,11 +140,11 @@ func TestPackRoot_InheritedStepFileDeliveredStub(t *testing.T) {
 // resolvedSymlinks spells want with the symlink-resolved form of dir, because
 // macOS temp dirs are symlinks.
 func resolvedSymlinks(want, dir string) string {
-	real, err := filepath.EvalSymlinks(dir)
+	realPack, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return want
 	}
-	return strings.ReplaceAll(want, dir, real)
+	return strings.ReplaceAll(want, dir, realPack)
 }
 
 func TestPackRoot_ExtendingFormulaOwnStepStartsFromOwnPack(t *testing.T) {
@@ -195,9 +195,9 @@ func TestPackRoot_CityShadowsScriptToo(t *testing.T) {
 
 func TestPackRoot_SymlinkedPackFormulaReportsRealPack(t *testing.T) {
 	tmp := t.TempDir()
-	real := filepath.Join(tmp, "real")
-	writePackWithScript(t, real, "x")
-	writePackRootFile(t, filepath.Join(real, "formulas", "wf.toml"), `
+	realPack := filepath.Join(tmp, "real")
+	writePackWithScript(t, realPack, "x")
+	writePackRootFile(t, filepath.Join(realPack, "formulas", "wf.toml"), `
 formula = "wf"
 version = 1
 
@@ -206,13 +206,13 @@ id = "work"
 title = "Work"
 description = "run `+packRootScriptRef+`"
 `)
-	if err := os.Symlink(filepath.Join(real, "formulas"), filepath.Join(tmp, "linkformulas")); err != nil {
+	if err := os.Symlink(filepath.Join(realPack, "formulas"), filepath.Join(tmp, "linkformulas")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	recipe := compilePackRoot(t, "wf", filepath.Join(tmp, "linkformulas"))
 	step := recipeStepByID(t, recipe, "work")
-	assertDescriptionWithPack(t, step.Description, "run "+filepath.Join(real, "assets", "scripts", "x.py"), real)
-	assertSamePath(t, "gc.pack_root", step.Metadata[beadmeta.PackRootMetadataKey], real)
+	assertDescriptionWithPack(t, step.Description, "run "+filepath.Join(realPack, "assets", "scripts", "x.py"), realPack)
+	assertSamePath(t, "gc.pack_root", step.Metadata[beadmeta.PackRootMetadataKey], realPack)
 }
 
 func TestPackRoot_SuperpowersShapedFixtureCompile(t *testing.T) {

@@ -126,7 +126,7 @@ func assertDescriptionWithPack(t *testing.T, got, want, packDir string) {
 	if got == want {
 		return
 	}
-	if real, err := filepath.EvalSymlinks(packDir); err == nil && got == strings.ReplaceAll(want, packDir, real) {
+	if realPack, err := filepath.EvalSymlinks(packDir); err == nil && got == strings.ReplaceAll(want, packDir, realPack) {
 		return
 	}
 	t.Fatalf("Description = %q, want %q", got, want)
