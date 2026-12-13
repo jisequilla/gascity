@@ -66,14 +66,21 @@ func awaitClose(t *testing.T, ch <-chan struct{}, what string) {
 // being waited on and is used to build the failure message.
 func awaitCond(t *testing.T, cond func() bool, what string) {
 	t.Helper()
-	deadline := time.After(hangBudget)
+	awaitCondWithin(t, hangBudget, cond, what)
+}
+
+// awaitCondWithin is awaitCond with an explicit budget, for tests that scale
+// their wait on a slow host.
+func awaitCondWithin(t *testing.T, budget time.Duration, cond func() bool, what string) {
+	t.Helper()
+	deadline := time.After(budget)
 	for {
 		if cond() {
 			return
 		}
 		select {
 		case <-deadline:
-			t.Fatalf("%s did not happen within the hang budget (%s)", what, hangBudget)
+			t.Fatalf("%s did not happen within the hang budget (%s)", what, budget)
 		case <-time.After(hangPollInterval):
 		}
 	}
