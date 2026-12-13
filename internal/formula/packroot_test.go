@@ -199,12 +199,22 @@ func TestPackRoot_SizeIndependent(t *testing.T) {
 }
 
 func TestPackRoot_DirectoryReferenceKeepsSeparator(t *testing.T) {
+	pack := filepath.Join(t.TempDir(), "pack")
+	dir := filepath.Join(pack, "assets", "scripts")
+	p := NewParser(filepath.Join(pack, "formulas")).SetSource(stubSource{stat: map[string]bool{dir: true}})
+	step := &Step{ID: "s", PackRoot: pack, Description: "ls {{pack_root}}/assets/scripts/<script>"}
+	renderOne(t, p, step, nil)
+	if want := "ls " + dir + "/<script>"; step.Description != want {
+		t.Fatalf("Description = %q, want %q", step.Description, want)
+	}
+}
+
+func TestPackRoot_DirectoryReferenceIsUnresolvedOnFilesystem(t *testing.T) {
 	l := newPackRootLayers(t, "formulas")
 	step := &Step{ID: "s", PackRoot: l.pack, Description: "ls {{pack_root}}/assets/scripts/<script>"}
-	renderOne(t, l.parser, step, nil)
-	want := "ls " + filepath.Join(l.pack, "assets", "scripts") + "/<script>"
-	if step.Description != want {
-		t.Fatalf("Description = %q, want %q", step.Description, want)
+	w := renderOne(t, l.parser, step, nil)
+	if step.Description != "ls {{pack_root}}/assets/scripts/<script>" || len(w) != 1 {
+		t.Fatalf("Description = %q, warnings = %v, want placeholder kept with one warning", step.Description, w)
 	}
 }
 
