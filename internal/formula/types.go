@@ -143,6 +143,10 @@ type Formula struct {
 	// Source tracks where this formula was loaded from (set by parser).
 	Source string `json:"source,omitempty"`
 
+	// packRootExplicit records that the caller or a declared default supplied
+	// pack_root, so step beads do not derive gc.pack_root over it.
+	packRootExplicit bool
+
 	// ContentHash is the SHA-256 hex digest of the raw formula file bytes.
 	// Set by ParseFile; empty for formulas parsed from in-memory bytes.
 	// Resolve keeps the child's hash for an extends-based formula, so it
