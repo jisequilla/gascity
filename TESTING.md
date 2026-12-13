@@ -3198,6 +3198,48 @@ Two things are never migrated to a hang budget:
   window *is* the assertion; budget-governing it makes the test slower and
   weaker.
 
+### Scaling deadlines on slow hosts
+
+Some `cmd/gc` tests carry in-test deadlines sized for a fast disk. On a host
+with slow fsync, such as a spinning disk, they fail on their own deadline
+rather than on the Bazel timeout. `GC_TEST_DEADLINE_FACTOR` multiplies those
+deadlines (`testutil.ScaleDeadline` in `internal/testutil/deadline_factor.go`):
+
+- Unset means 1, so CI is unchanged. Fractional values are accepted.
+- A value that is empty, not a finite number, or not above 0 fails the calling
+  test, naming the variable and the value. A product that overflows a
+  `time.Duration` fails it too.
+- The tests that scale are `TestSplitCityV2DemandIsGatedOffThePass`,
+  `TestSplitCityV2DemandIsGatedOffThePassUnderSlowReads`,
+  `TestSplitCityDemandIsGatedWhenHandedTheSessionsBinding` (through
+  `scaleCrossStoreGateDeadline`, which stretches `crossStoreGateDeadline` for
+  the test and restores it on cleanup) and `TestLedgerFeedOverEmbeddedDoltSlowStore`
+  (the four waits in `runLedgerFeedOverEmbeddedDolt`).
+  `TestInfraEngineResumesFromEveryBoundary` has no in-test deadline; it is slow
+  from fsync alone, so `--test_timeout` is its lever.
+- The shared helpers `waitForLedgerFeed` and `awaitCond` are not scaled
+  globally. Only the listed tests scale their own call sites.
+
+Deliver the variable with Bazel's `--test_env`:
+
+```bash
+bazel test //cmd/gc:gc_test --jobs=1 --test_sharding_strategy=disabled \
+  --test_timeout=3600 \
+  --test_filter='^(TestSplitCityV2DemandIsGatedOffThePass|TestSplitCityV2DemandIsGatedOffThePassUnderSlowReads|TestSplitCityDemandIsGatedWhenHandedTheSessionsBinding|TestLedgerFeedOverEmbeddedDoltSlowStore|TestInfraEngineResumesFromEveryBoundary)$' \
+  --test_env=GO_TEST_WRAP_TESTV=1 --test_env=GC_TEST_DEADLINE_FACTOR=4 \
+  --test_output=all
+```
+
+`--test_timeout=3600` covers `TestInfraEngineResumesFromEveryBoundary`, which
+took 1644 s on an HDD host. The factor 4 is an example; pick the value per host.
+Check the log for `--- PASS: <TestName>` for each test. A changed `--test_env`
+is a new Bazel cache key, so the first run with a factor is not served from
+cache.
+
+`make test-fast-parallel`, `scripts/test-local-parallel` and
+`scripts/test-go-test-shard` do not forward the variable: their `env -i` blocks
+pass only their own allowlists. `--test_env` through Bazel is the delivery path.
+
 ## Decision guide
 
 | Question you're testing | Tier |
