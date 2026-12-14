@@ -372,6 +372,12 @@ type Step struct {
 	// description_file's bytes. The generated stub does not carry the file
 	// text, so the references are recorded at parse time for the render pass.
 	PackRootRefs []string `json:"-"` // Internal only, not serialized to JSON
+
+	// ExplicitPackRoot is the pack_root value an expansion bound for this
+	// step (an expand_vars override or the expansion formula's declared
+	// default). When set, {{pack_root}} renders to it instead of the derived
+	// PackRoot and the step gets no derived gc.pack_root metadata.
+	ExplicitPackRoot *string `json:"-"` // Internal only, not serialized to JSON
 }
 
 // DrainSpec defines a graph.v2 drain control step.

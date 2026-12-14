@@ -193,3 +193,249 @@ func assertDescriptionWithPack(t *testing.T, got, want, packDir string) {
 	}
 	t.Fatalf("Description = %q, want %q", got, want)
 }
+
+func paddedPrompt(prefix string, size int) string {
+	return prefix + strings.Repeat("p", size-len(prefix))
+}
+
+func stepMetadataPackRoot(s RecipeStep) (string, bool) {
+	v, ok := s.Metadata[beadmeta.PackRootMetadataKey]
+	return v, ok
+}
+
+func TestCompilePackRoot_ExpansionLocalExplicitValueBindsPerStep(t *testing.T) {
+	const childTmpl = `
+formula = "child"
+type = "expansion"
+version = 1
+
+[vars.pack_root]
+description = "explicit pack root"
+default = "/declared"
+
+[[template]]
+id = "{target}.run"
+title = "Run"
+`
+	cases := map[string]struct {
+		template string
+		extra    map[string]string
+		render   func(t *testing.T, description, root string)
+	}{
+		"inline": {
+			template: "description = \"run {{pack_root}}/bin/tool\"\n",
+			render: func(t *testing.T, description, root string) {
+				if want := "run " + root + "/bin/tool"; description != want {
+					t.Fatalf("Description = %q, want %q", description, want)
+				}
+			},
+		},
+		"oversized stub": {
+			template: "description_file = \"../assets/big.md\"\n",
+			extra:    map[string]string{"big.md": paddedPrompt("run {{pack_root}}/bin/tool\n", descriptionFileInlineMaxBytes+1)},
+			render: func(t *testing.T, description, root string) {
+				if want := `pack_root="` + root + `"`; !strings.Contains(description, want) {
+					t.Fatalf("stub lacks %s:\n%s", want, description)
+				}
+			},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			packDir := t.TempDir()
+			formulasDir := filepath.Join(packDir, "formulas")
+			writePackRootFile(t, filepath.Join(packDir, "assets", "scripts", "x.py"), "x")
+			for file, content := range tc.extra {
+				writePackRootFile(t, filepath.Join(packDir, "assets", file), content)
+			}
+			writePackRootFile(t, filepath.Join(formulasDir, "child.toml"), childTmpl+tc.template)
+			writePackRootFile(t, filepath.Join(formulasDir, "wf.toml"), `
+formula = "wf"
+version = 1
+
+[[steps]]
+id = "over"
+title = "Over"
+expand = "child"
+[steps.expand_vars]
+pack_root = "/chosen"
+
+[[steps]]
+id = "dflt"
+title = "Default"
+expand = "child"
+
+[[steps]]
+id = "plain"
+title = "Plain"
+description = "root {{pack_root}}"
+`)
+			recipe, err := Compile(context.Background(), "wf", []string{formulasDir}, nil)
+			if err != nil {
+				t.Fatalf("Compile: %v", err)
+			}
+			over := recipeStepByID(t, recipe, "over.run")
+			tc.render(t, over.Description, "/chosen")
+			dflt := recipeStepByID(t, recipe, "dflt.run")
+			tc.render(t, dflt.Description, "/declared")
+			for _, s := range []RecipeStep{over, dflt} {
+				if got, ok := stepMetadataPackRoot(s); ok {
+					t.Errorf("%s: gc.pack_root = %q, want absent for an expansion-bound pack_root", s.ID, got)
+				}
+			}
+			plain := recipeStepByID(t, recipe, "plain")
+			got, ok := stepMetadataPackRoot(plain)
+			if !ok {
+				t.Fatal("sibling step lost its derived gc.pack_root")
+			}
+			assertSamePath(t, "gc.pack_root", got, packDir)
+			assertDescriptionWithPack(t, plain.Description, "root "+packDir, packDir)
+		})
+	}
+}
+
+func TestCompileExpansionFragmentPackRoot_StubCarriesExplicitValue(t *testing.T) {
+	enableV2ForTest(t)
+	packDir := t.TempDir()
+	formulasDir := filepath.Join(packDir, "formulas")
+	writePackRootFile(t, filepath.Join(packDir, "assets", "big.md"),
+		paddedPrompt("run {{pack_root}}/bin/tool\n", descriptionFileInlineMaxBytes+1))
+	writePackRootFile(t, filepath.Join(formulasDir, "exp.toml"), `
+formula = "exp"
+type = "expansion"
+version = 1
+
+[vars.pack_root]
+description = "explicit pack root"
+default = "/declared/root"
+
+[[template]]
+id = "{target}.step"
+title = "Step"
+description_file = "../assets/big.md"
+`)
+	for name, tc := range map[string]struct {
+		vars map[string]string
+		want string
+	}{
+		"declared default": {nil, "/declared/root"},
+		"caller override":  {map[string]string{"pack_root": "/caller/root"}, "/caller/root"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			frag, err := CompileExpansionFragment(context.Background(), "exp", []string{formulasDir}, &Step{ID: "t", Title: "T"}, tc.vars)
+			if err != nil {
+				t.Fatalf("CompileExpansionFragment: %v", err)
+			}
+			step := frag.Steps[0]
+			if want := `pack_root="` + tc.want + `"`; !strings.Contains(step.Description, want) {
+				t.Fatalf("stub lacks %s:\n%s", want, step.Description)
+			}
+			if got, ok := stepMetadataPackRoot(step); ok {
+				t.Fatalf("gc.pack_root = %q, want absent", got)
+			}
+		})
+	}
+}
+
+func TestCompilePackRoot_ForwardedTargetPromptKeepsTargetPack(t *testing.T) {
+	const refs = "root={{pack_root}} x={{pack_root}}/assets/scripts/x.py missing={{pack_root}}/assets/scripts/missing.py\n"
+	for name, size := range map[string]int{
+		"4096 bytes (inline)": descriptionFileInlineMaxBytes,
+		"4097 bytes (stub)":   descriptionFileInlineMaxBytes + 1,
+	} {
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			packA := filepath.Join(tmp, "a")
+			packB := filepath.Join(tmp, "b")
+			writePackRootFile(t, filepath.Join(packA, "assets", "p.md"), paddedPrompt(refs, size))
+			writePackRootFile(t, filepath.Join(packA, "assets", "scripts", "x.py"), "a")
+			writePackRootFile(t, filepath.Join(packB, "assets", "scripts", "x.py"), "decoy")
+			writePackRootFile(t, filepath.Join(packA, "formulas", "wf.toml"), `
+formula = "wf"
+version = 1
+
+[[steps]]
+id = "work"
+title = "Work"
+description_file = "../assets/p.md"
+expand = "fwd"
+`)
+			writePackRootFile(t, filepath.Join(packB, "formulas", "fwd.toml"), `
+formula = "fwd"
+type = "expansion"
+version = 1
+
+[[template]]
+id = "{target}.fwd"
+title = "Forward"
+description = "{target.description}"
+`)
+			recipe, err := Compile(context.Background(), "wf", []string{filepath.Join(packA, "formulas"), filepath.Join(packB, "formulas")}, nil)
+			if err != nil {
+				t.Fatalf("Compile: %v", err)
+			}
+			step := recipeStepByID(t, recipe, "work.fwd")
+			got, ok := stepMetadataPackRoot(step)
+			if !ok {
+				t.Fatal("forwarded step has no gc.pack_root")
+			}
+			assertSamePath(t, "gc.pack_root", got, packA)
+			winner := filepath.Join(packB, "assets", "scripts", "x.py")
+			if size > descriptionFileInlineMaxBytes {
+				for _, want := range []string{`pack_root="` + packA + `"`, "-> `" + winner + "`"} {
+					if !strings.Contains(step.Description, want) && !strings.Contains(step.Description, strings.ReplaceAll(want, packA, evalSymlinksOr(packA))) {
+						t.Errorf("stub lacks %s:\n%s", want, step.Description)
+					}
+				}
+			} else {
+				if !strings.Contains(step.Description, "root="+packA+" ") && !strings.Contains(step.Description, "root="+evalSymlinksOr(packA)+" ") {
+					t.Errorf("bare root is not the target's pack %s:\n%s", packA, step.Description)
+				}
+				if !strings.Contains(step.Description, winner) && !strings.Contains(step.Description, evalSymlinksOr(winner)) {
+					t.Errorf("description lacks winning asset %s:\n%s", winner, step.Description)
+				}
+			}
+			if len(recipe.Warnings) != 1 || !strings.Contains(recipe.Warnings[0], "scripts/missing.py") {
+				t.Errorf("Warnings = %v, want exactly one for missing.py", recipe.Warnings)
+			}
+		})
+	}
+}
+
+func evalSymlinksOr(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
+}
+
+func TestCompilePackRoot_RelativeLayerShadowedPromptKeepsAbsoluteRoots(t *testing.T) {
+	tmp := t.TempDir()
+	writePackRootFile(t, filepath.Join(tmp, "low", "assets", "scripts", "x.py"), "low")
+	writePackRootFile(t, filepath.Join(tmp, "low", "assets", "p.md"), "low prompt")
+	writePackRootFile(t, filepath.Join(tmp, "high", "assets", "p.md"), "root={{pack_root}} x={{pack_root}}/assets/scripts/x.py")
+	writePackRootFile(t, filepath.Join(tmp, "high", "formulas", "keep"), "")
+	writePackRootFile(t, filepath.Join(tmp, "low", "formulas", "wf.toml"), `
+formula = "wf"
+version = 1
+
+[[steps]]
+id = "work"
+title = "Work"
+description_file = "../assets/p.md"
+`)
+	t.Chdir(tmp)
+	recipe, err := Compile(context.Background(), "wf", []string{filepath.Join("low", "formulas"), filepath.Join("high", "formulas")}, nil)
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	step := recipeStepByID(t, recipe, "work")
+	high, low := filepath.Join(tmp, "high"), filepath.Join(tmp, "low")
+	want := "root=" + high + " x=" + filepath.Join(low, "assets", "scripts", "x.py")
+	assertDescriptionWithPack(t, step.Description, want, tmp)
+	got, ok := stepMetadataPackRoot(step)
+	if !ok {
+		t.Fatal("step has no gc.pack_root")
+	}
+	assertSamePath(t, "gc.pack_root", got, high)
+}

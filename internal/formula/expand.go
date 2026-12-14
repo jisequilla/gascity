@@ -372,6 +372,9 @@ func expandStep(target *Step, template []*Step, depth int, vars map[string]strin
 		expanded.Title = substituteVars(substituteTargetPlaceholders(tmpl.Title, target), vars)
 		expanded.Description, expanded.DescriptionFileResolvedPath = substituteExpandedDescription(tmpl, target, vars)
 		forwardTargetPackRoot(expanded, tmpl, target)
+		if value, ok := vars[packRootVarName]; ok {
+			expanded.ExplicitPackRoot = &value
+		}
 		expanded.Notes = substituteVars(substituteTargetPlaceholders(tmpl.Notes, target), vars)
 		expanded.Assignee = substituteVars(tmpl.Assignee, vars)
 		// Keep condition expressions intact for the normal condition-filtering

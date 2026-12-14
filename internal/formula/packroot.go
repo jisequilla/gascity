@@ -66,7 +66,8 @@ func (p *Parser) resolvePackRootAsset(startRoot, rel string) (string, bool) {
 // A file-delivered stub also gets a "Resolved pack assets" list for the
 // references recorded in PackRootRefs. A reference that cannot be resolved
 // keeps its placeholder and is reported once per step through warn. When vars
-// holds an explicit pack_root the pass leaves every step untouched.
+// holds an explicit pack_root the pass leaves every step untouched. A step
+// bound to an expansion-local pack_root renders that value instead.
 func (p *Parser) renderPackRoot(steps []*Step, formulaName string, vars map[string]string, warn func(string)) {
 	if _, explicit := vars["pack_root"]; explicit {
 		return
@@ -102,6 +103,10 @@ func (p *Parser) renderPackRootSteps(steps []*Step, formulaName string, warn fun
 }
 
 func (p *Parser) renderPackRootStep(step *Step, formulaName string, warn func(string)) {
+	if step.ExplicitPackRoot != nil {
+		step.Description = strings.ReplaceAll(step.Description, packRootPlaceholder, *step.ExplicitPackRoot)
+		return
+	}
 	isStub := step.DescriptionFileResolvedPath != ""
 	listRefs := isStub && len(step.PackRootRefs) > 0 && !strings.Contains(step.Description, packRootAssetsListHeader)
 	if !strings.Contains(step.Description, packRootPlaceholder) && !listRefs {

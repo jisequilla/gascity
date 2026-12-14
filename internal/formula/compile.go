@@ -493,7 +493,7 @@ func flattenSteps(steps []*Step, parentID string, idMapping map[string]string, o
 			}
 		}
 
-		if stampPackRoot && step.PackRoot != "" {
+		if stampPackRoot && step.PackRoot != "" && step.ExplicitPackRoot == nil {
 			metadata = maps.Clone(metadata)
 			if metadata == nil {
 				metadata = make(map[string]string, 1)

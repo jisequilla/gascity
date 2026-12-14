@@ -348,17 +348,24 @@ takes the target step's root, and for a stub its `{{pack_root}}` references,
 for the whole description, including any text the template adds around the
 forwarded prompt.
 
-Advice step text is not rendered: an advice step carries no root, so a
-`{{pack_root}}` reference in it keeps its literal text, logs a warning, and
-the step bead has no `gc.pack_root`.
+An advice step has no root of its own. A `{{pack_root}}/assets/<rel>`
+reference in its text resolves through the layer search, but a bare
+`{{pack_root}}` keeps its literal text and logs a warning, and the step bead
+has no `gc.pack_root`.
 
 An explicit `pack_root` value wins. A `[vars.pack_root]` declaration (with a
 default), a rig `formula_vars` entry, or a caller `--var pack_root=...`
 renders through ordinary variable substitution, and gc derives nothing over
-it.
+it. An `expand_vars` `pack_root` on an expansion step, or the expansion
+formula's own `[vars.pack_root]` default, binds only the steps that expansion
+produces: they render that value, in a stub as well as inline, and carry no
+derived `gc.pack_root`, while sibling steps still derive their root.
 
-A reference that cannot be resolved (no layer ships the asset, or the step
-has no determinable root) keeps its literal `{{pack_root}}` text. Compilation
+`<rel>` must name a file. A reference to a directory, such as
+`{{pack_root}}/assets/scripts/<script>`, is unresolved.
+
+A reference that cannot be resolved (no layer ships the asset, `<rel>` is a
+directory, or the step has no determinable root) keeps its literal `{{pack_root}}` text. Compilation
 still succeeds, and gc logs a warning naming the formula, the step and the
 reference.
 
