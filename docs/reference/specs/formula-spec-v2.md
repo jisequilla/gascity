@@ -365,9 +365,9 @@ derived `gc.pack_root`, while sibling steps still derive their root.
 `{{pack_root}}/assets/scripts/<script>`, is unresolved.
 
 A reference that cannot be resolved (no layer ships the asset, `<rel>` is a
-directory, or the step has no determinable root) keeps its literal `{{pack_root}}` text. Compilation
-still succeeds, and gc logs a warning naming the formula, the step and the
-reference.
+directory, or the step has no determinable root) keeps its literal
+`{{pack_root}}` text. Compilation still succeeds, and gc logs a warning naming
+the formula, the step and the reference.
 
 Each step bead whose root is determinable carries `gc.pack_root`, the root of
 the layer that supplied the step's own prompt. It is the value the bare

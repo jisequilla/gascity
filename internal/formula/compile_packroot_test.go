@@ -139,18 +139,21 @@ id = "{target}.step"
 title = "Step"
 description = "run {{pack_root}}/assets/scripts/x.py"
 `)
-	for name, vars := range map[string]map[string]string{
-		"declared default": nil,
-		"caller override":  {"pack_root": "/caller/root"},
+	for name, tc := range map[string]struct {
+		vars map[string]string
+		want string
+	}{
+		"declared default": {nil, "run /declared/root/assets/scripts/x.py"},
+		"caller override":  {map[string]string{"pack_root": "/caller/root"}, "run /caller/root/assets/scripts/x.py"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			frag, err := CompileExpansionFragment(context.Background(), "exp", []string{formulasDir}, &Step{ID: "t", Title: "T"}, vars)
+			frag, err := CompileExpansionFragment(context.Background(), "exp", []string{formulasDir}, &Step{ID: "t", Title: "T"}, tc.vars)
 			if err != nil {
 				t.Fatalf("CompileExpansionFragment: %v", err)
 			}
 			step := frag.Steps[0]
-			if want := "run {{pack_root}}/assets/scripts/x.py"; step.Description != want {
-				t.Fatalf("Description = %q, want %q", step.Description, want)
+			if step.Description != tc.want {
+				t.Fatalf("Description = %q, want %q", step.Description, tc.want)
 			}
 			if got, ok := step.Metadata[beadmeta.PackRootMetadataKey]; ok {
 				t.Fatalf("gc.pack_root = %q, want absent for an explicit pack_root", got)
@@ -240,19 +243,36 @@ title = "Run"
 			},
 		},
 	}
+	parents := map[string]struct {
+		header string
+		vars   map[string]string
+	}{
+		"unbound parent":       {},
+		"parent declared root": {header: "[vars.pack_root]\ndefault = \"/parent\"\n", vars: nil},
+		"caller var root":      {vars: map[string]string{"pack_root": "/parent"}},
+	}
 	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			packDir := t.TempDir()
-			formulasDir := filepath.Join(packDir, "formulas")
-			writePackRootFile(t, filepath.Join(packDir, "assets", "scripts", "x.py"), "x")
-			for file, content := range tc.extra {
-				writePackRootFile(t, filepath.Join(packDir, "assets", file), content)
-			}
-			writePackRootFile(t, filepath.Join(formulasDir, "child.toml"), childTmpl+tc.template)
-			writePackRootFile(t, filepath.Join(formulasDir, "wf.toml"), `
+		for parentName, parent := range parents {
+			t.Run(name+"/"+parentName, func(t *testing.T) {
+				testExpansionLocalExplicitValue(t, childTmpl, tc.template, tc.extra, tc.render, parent.header, parent.vars)
+			})
+		}
+	}
+}
+
+func testExpansionLocalExplicitValue(t *testing.T, childTmpl, template string, extra map[string]string, render func(t *testing.T, description, root string), parentHeader string, callerVars map[string]string) {
+	t.Helper()
+	packDir := t.TempDir()
+	formulasDir := filepath.Join(packDir, "formulas")
+	writePackRootFile(t, filepath.Join(packDir, "assets", "scripts", "x.py"), "x")
+	for file, content := range extra {
+		writePackRootFile(t, filepath.Join(packDir, "assets", file), content)
+	}
+	writePackRootFile(t, filepath.Join(formulasDir, "child.toml"), childTmpl+template)
+	writePackRootFile(t, filepath.Join(formulasDir, "wf.toml"), `
 formula = "wf"
 version = 1
-
+`+parentHeader+`
 [[steps]]
 id = "over"
 title = "Over"
@@ -270,28 +290,35 @@ id = "plain"
 title = "Plain"
 description = "root {{pack_root}}"
 `)
-			recipe, err := Compile(context.Background(), "wf", []string{formulasDir}, nil)
-			if err != nil {
-				t.Fatalf("Compile: %v", err)
-			}
-			over := recipeStepByID(t, recipe, "over.run")
-			tc.render(t, over.Description, "/chosen")
-			dflt := recipeStepByID(t, recipe, "dflt.run")
-			tc.render(t, dflt.Description, "/declared")
-			for _, s := range []RecipeStep{over, dflt} {
-				if got, ok := stepMetadataPackRoot(s); ok {
-					t.Errorf("%s: gc.pack_root = %q, want absent for an expansion-bound pack_root", s.ID, got)
-				}
-			}
-			plain := recipeStepByID(t, recipe, "plain")
-			got, ok := stepMetadataPackRoot(plain)
-			if !ok {
-				t.Fatal("sibling step lost its derived gc.pack_root")
-			}
-			assertSamePath(t, "gc.pack_root", got, packDir)
-			assertDescriptionWithPack(t, plain.Description, "root "+packDir, packDir)
-		})
+	recipe, err := Compile(context.Background(), "wf", []string{formulasDir}, callerVars)
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
 	}
+	over := recipeStepByID(t, recipe, "over.run")
+	render(t, over.Description, "/chosen")
+	dflt := recipeStepByID(t, recipe, "dflt.run")
+	render(t, dflt.Description, "/declared")
+	for _, s := range []RecipeStep{over, dflt} {
+		if got, ok := stepMetadataPackRoot(s); ok {
+			t.Errorf("%s: gc.pack_root = %q, want absent for an expansion-bound pack_root", s.ID, got)
+		}
+	}
+	plain := recipeStepByID(t, recipe, "plain")
+	if parentHeader != "" || callerVars != nil {
+		if want := "root {{pack_root}}"; plain.Description != want {
+			t.Errorf("plain Description = %q, want %q (the parent value renders at bead creation)", plain.Description, want)
+		}
+		if got, ok := stepMetadataPackRoot(plain); ok {
+			t.Errorf("plain gc.pack_root = %q, want absent for a parent-bound pack_root", got)
+		}
+		return
+	}
+	got, ok := stepMetadataPackRoot(plain)
+	if !ok {
+		t.Fatal("sibling step lost its derived gc.pack_root")
+	}
+	assertSamePath(t, "gc.pack_root", got, packDir)
+	assertDescriptionWithPack(t, plain.Description, "root "+packDir, packDir)
 }
 
 func TestCompileExpansionFragmentPackRoot_StubCarriesExplicitValue(t *testing.T) {
