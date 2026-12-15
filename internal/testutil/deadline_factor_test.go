@@ -2,6 +2,7 @@ package testutil
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,14 @@ func TestScaleDeadlineFromEnvScales(t *testing.T) {
 		{"fractional factor", "2.5", true, 10 * time.Second, 25 * time.Second},
 		{"shrinking factor", "0.5", true, 10 * time.Second, 5 * time.Second},
 		{"zero base stays zero", "4", true, 0, 0},
+		{"one is identity at the largest base", "1", true, math.MaxInt64, math.MaxInt64},
+		{"one is identity at the smallest base", "1", true, math.MinInt64, math.MinInt64},
+		{"one is identity above 2^53", "1", true, 9007199254740993, 9007199254740993},
+		{"half of an odd base above 2^53 rounds away from zero", "0.5", true, 9007199254740993, 4503599627370497},
+		{"half of a negative odd base rounds away from zero", "0.5", true, -9007199254740993, -4503599627370497},
+		{"half of the largest base", "0.5", true, math.MaxInt64, 4611686018427387904},
+		{"half a nanosecond rounds up", "0.25", true, 2, 1},
+		{"below half a nanosecond rounds down", "0.2", true, 2, 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -68,6 +77,29 @@ func TestScaleDeadlineFromEnvRejectsOverflow(t *testing.T) {
 	}
 	if got < 0 {
 		t.Fatalf("overflow returned a negative duration %v", got)
+	}
+}
+
+func TestScaleDeadlineFromEnvRejectsOverflowAtTheBounds(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		base  time.Duration
+	}{
+		{"largest base doubled", "2", math.MaxInt64},
+		{"smallest base doubled", "2", math.MinInt64},
+		{"largest base times just above one", "1.0000000000000002", math.MaxInt64},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := scaleDeadlineFromEnv(lookupOf(tc.value, true), tc.base)
+			if err == nil {
+				t.Fatalf("scaleDeadlineFromEnv(%q, %v) = %v, want an overflow error", tc.value, tc.base, got)
+			}
+			if !strings.Contains(err.Error(), DeadlineFactorEnv) || !strings.Contains(err.Error(), tc.value) {
+				t.Fatalf("overflow error %q does not name %s and %q", err, DeadlineFactorEnv, tc.value)
+			}
+		})
 	}
 }
 

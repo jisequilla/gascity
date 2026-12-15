@@ -3,6 +3,7 @@ package testutil
 import (
 	"fmt"
 	"math"
+	"math/big"
 	"os"
 	"strconv"
 	"testing"
@@ -35,9 +36,31 @@ func scaleDeadlineFromEnv(lookup func(string) (string, bool), base time.Duration
 	if err != nil || math.IsNaN(factor) || math.IsInf(factor, 0) || factor <= 0 {
 		return 0, fmt.Errorf("%s=%q: want a finite number greater than 0", DeadlineFactorEnv, raw)
 	}
-	scaled := float64(base) * factor
-	if scaled >= math.MaxInt64 || scaled <= math.MinInt64 {
+	scaled, ok := scaleExactly(base, factor)
+	if !ok {
 		return 0, fmt.Errorf("%s=%q: scaling %v overflows a time.Duration", DeadlineFactorEnv, raw, base)
 	}
-	return time.Duration(math.Round(scaled)), nil
+	return scaled, nil
+}
+
+// scaleExactly returns base*factor rounded half away from zero to whole
+// nanoseconds. The product is exact until that rounding, so a factor of 1 is
+// the identity for every base. ok is false only when the rounded result does
+// not fit a time.Duration.
+func scaleExactly(base time.Duration, factor float64) (scaled time.Duration, ok bool) {
+	product := new(big.Rat).SetFloat64(factor)
+	product.Mul(product, new(big.Rat).SetInt64(int64(base)))
+	negative := product.Sign() < 0
+	numerator := new(big.Int).Abs(product.Num())
+	rounded, remainder := new(big.Int).QuoRem(numerator, product.Denom(), new(big.Int))
+	if remainder.Lsh(remainder, 1).Cmp(product.Denom()) >= 0 {
+		rounded.Add(rounded, big.NewInt(1))
+	}
+	if negative {
+		rounded.Neg(rounded)
+	}
+	if !rounded.IsInt64() {
+		return 0, false
+	}
+	return time.Duration(rounded.Int64()), true
 }
