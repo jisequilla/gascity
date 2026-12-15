@@ -47,6 +47,7 @@ go_test(
         "compile_expansion_vars_test.go",
         "compile_packroot_metadata_test.go",
         "compile_packroot_nested_test.go",
+        "compile_packroot_stubpath_test.go",
         "compile_packroot_test.go",
         "compile_test.go",
         "condition_test.go",

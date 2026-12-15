@@ -21,6 +21,10 @@ var packRootAssetRef = regexp.MustCompile("\\{\\{pack_root\\}\\}/assets/([^\\s\"
 // followed by /assets/<rel>, captures <rel>.
 var packRootReference = regexp.MustCompile("\\{\\{pack_root\\}\\}(?:/assets/([^\\s\"'`)\\]}<>]+))?")
 
+// stubPathLine matches the two stub lines that name the prompt file. They echo
+// file names, which a render pass must not read as {{pack_root}} references.
+var stubPathLine = regexp.MustCompile("(?m)^- (?:Resolved prompt file|Original formula description_file): .*$")
+
 // packRootAssetRefs returns the distinct <rel> values of every
 // {{pack_root}}/assets/<rel> reference in text, in first-seen order, with
 // trailing sentence punctuation trimmed.
@@ -91,13 +95,47 @@ func (p *Parser) renderPackRootWarned(steps []*Step, formulaName string, vars ma
 	return warnings
 }
 
+// keepPackRootInStubPathLines applies substitute while leaving {{pack_root}}
+// untouched on the stub's prompt file lines, so a file named after the
+// placeholder keeps its name for the render pass to protect.
+func keepPackRootInStubPathLines(value string, substitute func(string) string) string {
+	const token = "\x00gc-stub-path-pack-root\x00"
+	protected := stubPathLine.ReplaceAllStringFunc(value, func(line string) string {
+		return strings.ReplaceAll(line, packRootPlaceholder, token)
+	})
+	return strings.ReplaceAll(substitute(protected), token, packRootPlaceholder)
+}
+
+// substituteOutsideStubPaths applies substitute to a description while
+// leaving the stub's prompt file lines and the resolved path untouched. A
+// description with no resolved path is no stub and is substituted whole.
+func substituteOutsideStubPaths(description, resolvedPath string, substitute func(string) string) string {
+	if resolvedPath == "" {
+		return substitute(description)
+	}
+	const tokenFormat = "\x00gc-stub-path-line-%d\x00"
+	var lines []string
+	protected := stubPathLine.ReplaceAllStringFunc(description, func(line string) string {
+		lines = append(lines, line)
+		return fmt.Sprintf(tokenFormat, len(lines)-1)
+	})
+	result := substituteDescriptionPreservingPath(protected, resolvedPath, substitute)
+	for i, line := range lines {
+		result = strings.ReplaceAll(result, fmt.Sprintf(tokenFormat, i), line)
+	}
+	return result
+}
+
 func renderExplicitPackRootSteps(steps []*Step) {
 	for _, step := range steps {
 		if step == nil {
 			continue
 		}
 		if step.ExplicitPackRoot != nil {
-			step.Description = strings.ReplaceAll(step.Description, packRootPlaceholder, *step.ExplicitPackRoot)
+			root := *step.ExplicitPackRoot
+			step.Description = substituteOutsideStubPaths(step.Description, step.DescriptionFileResolvedPath, func(value string) string {
+				return strings.ReplaceAll(value, packRootPlaceholder, root)
+			})
 		}
 		renderExplicitPackRootSteps(step.Children)
 		if step.Loop != nil {
@@ -121,7 +159,10 @@ func (p *Parser) renderPackRootSteps(steps []*Step, formulaName string, warn fun
 
 func (p *Parser) renderPackRootStep(step *Step, formulaName string, warn func(string)) {
 	if step.ExplicitPackRoot != nil {
-		step.Description = strings.ReplaceAll(step.Description, packRootPlaceholder, *step.ExplicitPackRoot)
+		root := *step.ExplicitPackRoot
+		step.Description = substituteOutsideStubPaths(step.Description, step.DescriptionFileResolvedPath, func(value string) string {
+			return strings.ReplaceAll(value, packRootPlaceholder, root)
+		})
 		return
 	}
 	isStub := step.DescriptionFileResolvedPath != ""
@@ -139,25 +180,27 @@ func (p *Parser) renderPackRootStep(step *Step, formulaName string, warn func(st
 	}
 	const noLayer = "no formula layer ships it"
 
-	step.Description = packRootReference.ReplaceAllStringFunc(step.Description, func(match string) string {
-		sub := packRootReference.FindStringSubmatch(match)
-		if sub[1] == "" {
-			if step.PackRoot == "" {
-				warnUnresolved(packRootPlaceholder, "step has no determinable pack root")
-				return match
+	step.Description = substituteOutsideStubPaths(step.Description, step.DescriptionFileResolvedPath, func(value string) string {
+		return packRootReference.ReplaceAllStringFunc(value, func(match string) string {
+			sub := packRootReference.FindStringSubmatch(match)
+			if sub[1] == "" {
+				if step.PackRoot == "" {
+					warnUnresolved(packRootPlaceholder, "step has no determinable pack root")
+					return match
+				}
+				return step.PackRoot
 			}
-			return step.PackRoot
-		}
-		rel := strings.TrimRight(sub[1], ".,;:")
-		suffix := sub[1][len(rel):]
-		if path, ok := p.resolvePackRootAsset(step.PackRoot, rel); ok {
-			if strings.HasSuffix(rel, "/") {
-				suffix = "/" + suffix
+			rel := strings.TrimRight(sub[1], ".,;:")
+			suffix := sub[1][len(rel):]
+			if path, ok := p.resolvePackRootAsset(step.PackRoot, rel); ok {
+				if strings.HasSuffix(rel, "/") {
+					suffix = "/" + suffix
+				}
+				return path + suffix
 			}
-			return path + suffix
-		}
-		warnUnresolved(packRootPlaceholder+"/assets/"+rel, noLayer)
-		return match
+			warnUnresolved(packRootPlaceholder+"/assets/"+rel, noLayer)
+			return match
+		})
 	})
 
 	if listRefs {

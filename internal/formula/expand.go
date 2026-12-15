@@ -350,7 +350,12 @@ func substituteExpandedDescription(tmpl, target *Step, vars map[string]string) (
 		tmpl.DescriptionFileResolvedPath,
 		func(value string) string {
 			value = substituteTargetPlaceholders(value, &targetForSubstitution)
-			if tmpl.DescriptionFileResolvedPath != "" || carriesResolvedTargetDescription {
+			if tmpl.DescriptionFileResolvedPath != "" {
+				return keepPackRootInStubPathLines(value, func(v string) string {
+					return substituteResolvedStubVars(v, vars)
+				})
+			}
+			if carriesResolvedTargetDescription {
 				return substituteResolvedStubVars(value, vars)
 			}
 			return substituteSingleBraceVars(value, vars)
