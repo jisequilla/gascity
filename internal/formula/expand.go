@@ -307,7 +307,14 @@ func substituteSingleBraceVars(value string, vars map[string]string) string {
 // target's pack. A template that mixes its own text with the forwarded prompt
 // takes the target's root for the whole description.
 func forwardTargetPackRoot(expanded, tmpl, target *Step) {
-	if !strings.Contains(tmpl.Description, "{target.description}") || target.PackRoot == "" {
+	if !strings.Contains(tmpl.Description, "{target.description}") {
+		return
+	}
+	if target.ExplicitPackRoot != nil {
+		value := *target.ExplicitPackRoot
+		expanded.ExplicitPackRoot = &value
+	}
+	if target.PackRoot == "" {
 		return
 	}
 	expanded.PackRoot = target.PackRoot
