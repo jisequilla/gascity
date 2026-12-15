@@ -288,10 +288,15 @@ func substituteResolvedStubVars(value string, vars map[string]string) string {
 }
 
 // substituteSingleBraceVars substitutes {name} placeholders and leaves every
-// {{name}} span untouched, so a later pass still sees the double-brace form.
+// {{pack_root}} span untouched, so a later pass still sees the double-brace
+// form. Every other {{name}} takes the same substitution as without a
+// pack_root reference.
 func substituteSingleBraceVars(value string, vars map[string]string) string {
 	var spans []string
 	protected := varPattern.ReplaceAllStringFunc(value, func(match string) string {
+		if match != packRootPlaceholder {
+			return match
+		}
 		spans = append(spans, match)
 		return fmt.Sprintf("\x00gc-double-brace-var-%d\x00", len(spans)-1)
 	})
