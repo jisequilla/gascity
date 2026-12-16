@@ -287,32 +287,43 @@ func substituteResolvedStubVars(value string, vars map[string]string) string {
 	return protected
 }
 
-// rebindStubPackRootVariable points the pack_root entry of a forwarded stub's
-// generated Formula Variables block at the final expansion binding. The block
-// was resolved against the binding of the expansion that built the stub, which
-// an inner expand_vars may override. Only the assignment inside the block's
-// bash fence changes; text before and after it is left untouched.
+// rebindStubPackRootVariable points the pack_root entry of every generated
+// Formula Variables block in a forwarded stub at the final expansion binding.
+// A block was resolved against the binding of the expansion that built the
+// stub, which an inner expand_vars may override, and a wrapper that repeats
+// {target.description} carries one block per copy. Only the assignment inside
+// each block's bash fence changes; wrapper text before, between and after the
+// blocks is left untouched.
 func rebindStubPackRootVariable(stub string, vars map[string]string) string {
 	root, ok := vars[packRootVarName]
 	if !ok {
 		return stub
 	}
-	head, block, found := strings.Cut(stub, stubVariablesHeader)
-	if !found {
-		return stub
+	assignment := packRootVarName + `="` + root + `"`
+	var out strings.Builder
+	rest := stub
+	for {
+		headerAt := strings.Index(rest, stubVariablesHeader)
+		if headerAt < 0 {
+			break
+		}
+		blockAt := headerAt + len(stubVariablesHeader)
+		open := strings.Index(rest[blockAt:], stubVariablesFenceOpen)
+		if open < 0 {
+			break
+		}
+		start := blockAt + open + len(stubVariablesFenceOpen)
+		end := strings.Index(rest[start:], stubVariablesFenceClose)
+		if end < 0 {
+			break
+		}
+		end += start
+		out.WriteString(rest[:start])
+		out.WriteString(stubPackRootVariable.ReplaceAllLiteralString(rest[start:end], assignment))
+		rest = rest[end:]
 	}
-	open := strings.Index(block, stubVariablesFenceOpen)
-	if open < 0 {
-		return stub
-	}
-	start := open + len(stubVariablesFenceOpen)
-	end := strings.Index(block[start:], stubVariablesFenceClose)
-	if end < 0 {
-		return stub
-	}
-	end += start
-	rebound := stubPackRootVariable.ReplaceAllLiteralString(block[start:end], packRootVarName+`="`+root+`"`)
-	return head + stubVariablesHeader + block[:start] + rebound + block[end:]
+	out.WriteString(rest)
+	return out.String()
 }
 
 // substituteSingleBraceVars substitutes {name} placeholders and leaves every
