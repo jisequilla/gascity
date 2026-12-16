@@ -344,3 +344,48 @@ func TestCompilePackRoot_TwiceForwardedStubKeepsCRLFVariablesExampleAndRebindsRe
 		t.Errorf("CRLF example changed:\n%q", step.Description)
 	}
 }
+
+const completeGeneratedOpeningExample = "\n## Formula Variables\n\n" + generatedIntroLiteral + "```bash\npack_root=\"/example\"\n```\n"
+
+func TestCompilePackRoot_TwiceForwardedStubKeepsCompleteOpeningExampleBetweenCopies(t *testing.T) {
+	step := compileTwiceForwardedStub(t, "{target.description}"+completeGeneratedOpeningExample+"{target.description}")
+	assertPackRootAssignments(t, step, "/w", "/example", "/w")
+	if got := strings.Count(step.Description, completeGeneratedOpeningExample); got != 1 {
+		t.Errorf("complete opening example appears %d times byte-identical, want 1:\n%s", got, step.Description)
+	}
+}
+
+func TestCompilePackRoot_TwiceForwardedStubKeepsCompleteOpeningExampleAsSuffix(t *testing.T) {
+	step := compileTwiceForwardedStub(t, "{target.description}"+completeGeneratedOpeningExample)
+	assertPackRootAssignments(t, step, "/w", "/example")
+	if !strings.HasSuffix(step.Description, completeGeneratedOpeningExample) {
+		t.Errorf("complete opening example changed:\n%s", step.Description)
+	}
+}
+
+func TestCompilePackRoot_TwiceForwardedStubKeepsCompleteOpeningExampleAsPrefix(t *testing.T) {
+	example := strings.TrimPrefix(completeGeneratedOpeningExample, "\n")
+	step := compileTwiceForwardedStub(t, example+"{target.description}")
+	assertPackRootAssignments(t, step, "/example", "/w")
+	if !strings.HasPrefix(step.Description, example) {
+		t.Errorf("complete opening example changed:\n%.300s", step.Description)
+	}
+}
+
+func TestCompilePackRoot_TwiceForwardedStubKeepsSuffixAfterEveryRealBlockIdentical(t *testing.T) {
+	suffix := completeGeneratedOpeningExample + "tail text\n"
+	step := compileTwiceForwardedStub(t, "{target.description}"+suffix+"{target.description}"+suffix)
+	assertPackRootAssignments(t, step, "/w", "/example", "/w", "/example")
+	if got := strings.Count(step.Description, suffix); got != 2 {
+		t.Errorf("suffix appears %d times byte-identical, want 2:\n%s", got, step.Description)
+	}
+}
+
+func TestCompilePackRoot_TwiceForwardedStubKeepsUnterminatedCompleteOpeningExample(t *testing.T) {
+	example := "\n## Formula Variables\n\n" + generatedIntroLiteral + "```bash\npack_root=\"/example\"\n"
+	step := compileTwiceForwardedStub(t, "{target.description}"+example)
+	assertPackRootAssignments(t, step, "/w", "/example")
+	if !strings.HasSuffix(step.Description, example) {
+		t.Errorf("unterminated example changed:\n%s", step.Description)
+	}
+}
