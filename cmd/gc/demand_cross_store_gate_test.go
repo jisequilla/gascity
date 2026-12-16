@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -18,7 +19,43 @@ import (
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/events"
 	"github.com/gastownhall/gascity/internal/readywork"
+	"github.com/gastownhall/gascity/internal/testutil"
 )
+
+// scaleCrossStoreGateDeadline stretches crossStoreGateDeadline by
+// GC_TEST_DEADLINE_FACTOR for the calling test and restores it afterward. The
+// restore is registered first, so it runs last and the deadline stays raised
+// until the test's own stores and goroutines are closed. Call it as the first
+// statement of the test, before it starts anything that reads the deadline.
+func scaleCrossStoreGateDeadline(t *testing.T) {
+	t.Helper()
+	original := crossStoreGateDeadline
+	t.Cleanup(func() { crossStoreGateDeadline = original })
+	crossStoreGateDeadline = testutil.ScaleDeadline(t, original)
+}
+
+func TestScaleCrossStoreGateDeadlineRestores(t *testing.T) {
+	const production = 10 * time.Second
+	t.Run("a factor of 4 stretches the deadline for the subtest only", func(t *testing.T) {
+		t.Setenv(testutil.DeadlineFactorEnv, "4")
+		scaleCrossStoreGateDeadline(t)
+		if crossStoreGateDeadline != 4*production {
+			t.Errorf("crossStoreGateDeadline = %s, want %s", crossStoreGateDeadline, 4*production)
+		}
+	})
+	if crossStoreGateDeadline != production {
+		t.Errorf("crossStoreGateDeadline = %s after the subtest, want it restored to %s", crossStoreGateDeadline, production)
+	}
+	t.Run("an unset factor leaves the deadline alone", func(t *testing.T) {
+		if _, set := os.LookupEnv(testutil.DeadlineFactorEnv); set {
+			t.Skipf("%s is set in this environment", testutil.DeadlineFactorEnv)
+		}
+		scaleCrossStoreGateDeadline(t)
+		if crossStoreGateDeadline != production {
+			t.Errorf("crossStoreGateDeadline = %s, want %s", crossStoreGateDeadline, production)
+		}
+	})
+}
 
 // hangingByIDStore is a work leg whose reads by id park until release closes:
 // a ledger that stops answering mid-judgment. Embedding the Store interface
@@ -155,6 +192,7 @@ func TestSplitCityV2DemandIsGatedOffThePassUnderSlowReads(t *testing.T) {
 // records the cut-off read as a timeout and the leg goes missing.
 func splitCityV2DemandIsGatedOffThePass(t *testing.T, readStall time.Duration) {
 	t.Helper()
+	scaleCrossStoreGateDeadline(t)
 	cityPath := t.TempDir()
 	maxSessions, minSessions := 5, 0
 	cfg := &config.City{

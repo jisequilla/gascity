@@ -161,6 +161,7 @@ func TestControllerDemandAgreesWithServeOnCrossStoreBlockers(t *testing.T) {
 // served, and missed a binding row whose work blocker had closed, which a seat
 // is served.
 func TestSplitCityDemandIsGatedWhenHandedTheSessionsBinding(t *testing.T) {
+	scaleCrossStoreGateDeadline(t)
 	cityPath := t.TempDir()
 	maxSessions, minSessions := 5, 0
 	cfg := &config.City{

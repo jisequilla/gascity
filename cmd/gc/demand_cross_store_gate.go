@@ -28,7 +28,11 @@ import (
 // flight when it passes runs on and its answer is dropped; the snapshot is
 // then kept ungated and reported partial, which retains and blocks creates
 // rather than under-counting demand (see readyDemandCache).
-const crossStoreGateDeadline = 10 * time.Second
+//
+// It is a variable only so tests on slow disks can stretch it
+// (scaleCrossStoreGateDeadline). Production never writes it and no environment
+// variable is read here.
+var crossStoreGateDeadline = 10 * time.Second
 
 // crossStoreGateLegs returns the ready legs a split city's demand is gated
 // over, or nil for a city that relocates nothing (or whose topology cannot be
