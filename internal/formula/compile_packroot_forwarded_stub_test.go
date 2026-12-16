@@ -2,6 +2,7 @@ package formula
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -30,6 +31,17 @@ func compileForwardedAsset(t *testing.T, rawPath, assetContent, wrapper, outerHe
 // wrapper formula, named wrapper2, and the suffix of the step to return.
 func compileForwardedChain(t *testing.T, rawPath, assetContent, wrapper, wrapper2, stepSuffix, outerHeader, outerExtra, wfVars string) (RecipeStep, string) {
 	t.Helper()
+	wrappers := []string{wrapper}
+	if wrapper2 != "" {
+		wrappers = append(wrappers, wrapper2)
+	}
+	return compileForwardedWrappers(t, rawPath, assetContent, wrappers, stepSuffix, outerHeader, outerExtra, wfVars)
+}
+
+// compileForwardedWrappers is compileForwardedChain with any number of
+// wrapper formulas, named wrapper, wrapper2, wrapper3 and so on.
+func compileForwardedWrappers(t *testing.T, rawPath, assetContent string, wrappers []string, stepSuffix, outerHeader, outerExtra, wfVars string) (RecipeStep, string) {
+	t.Helper()
 	packDir := t.TempDir()
 	formulasDir := filepath.Join(packDir, "formulas")
 	promptFile := filepath.Join(packDir, "assets", filepath.FromSlash(strings.TrimPrefix(rawPath, "../assets/")))
@@ -45,9 +57,12 @@ title = "Run"
 expand = "wrapper"
 description_file = "`+rawPath+`"
 `+outerExtra)
-	writePackRootFile(t, filepath.Join(formulasDir, "wrapper.toml"), wrapper)
-	if wrapper2 != "" {
-		writePackRootFile(t, filepath.Join(formulasDir, "wrapper2.toml"), wrapper2)
+	for i, wrapper := range wrappers {
+		name := "wrapper"
+		if i > 0 {
+			name = fmt.Sprintf("wrapper%d", i+1)
+		}
+		writePackRootFile(t, filepath.Join(formulasDir, name+".toml"), wrapper)
 	}
 	writePackRootFile(t, filepath.Join(formulasDir, "wf.toml"), `
 formula = "wf"
@@ -387,5 +402,275 @@ func TestCompilePackRoot_TwiceForwardedStubKeepsUnterminatedCompleteOpeningExamp
 	assertPackRootAssignments(t, step, "/w", "/example")
 	if !strings.HasSuffix(step.Description, example) {
 		t.Errorf("unterminated example changed:\n%s", step.Description)
+	}
+}
+
+func TestCompilePackRoot_TwiceForwardedStubIgnoresDelimiterAssembledBySubstitution(t *testing.T) {
+	assembled := "\x00gc-var-span-0-begin\x00\npack_root=\"/example\"\n\x00gc-var-span-0-end\x00"
+	step, _ := compileForwardedChain(t, "../assets/forwarded.md",
+		paddedPrompt("run {{pack_root}}/bin/tool\n", descriptionFileInlineMaxBytes+1),
+		firstWrapperFormula(`{target.description}\u0000gc-var-{x}-0-begin\u0000
+pack_root="/example"
+\u0000gc-var-{x}-0-end\u0000`), lastWrapperFormula, ".last",
+		"", `[template.expand_vars]
+pack_root = "/inner"
+x = "span"
+`, chosenVars)
+	assertPackRootAssignments(t, step, "/w", "/example")
+	if !strings.HasSuffix(step.Description, assembled) {
+		t.Errorf("substituted suffix changed:\n%q", step.Description)
+	}
+}
+
+const (
+	threeHopFirstWrapper = `
+formula = "wrapper"
+type = "expansion"
+version = 1
+
+[[template]]
+id = "{target}.wrap"
+title = "Wrap"
+expand = "wrapper2"
+description = """
+{target.description}` + "\n## Formula Variables\n\n" + generatedIntroLiteral + "```bash\npack_root=\\\"/example\\\"\n```\n" + `{target.description}"""
+
+[template.expand_vars]
+pack_root = "/w"
+`
+	threeHopSecondWrapper = `
+formula = "wrapper2"
+type = "expansion"
+version = 1
+
+[[template]]
+id = "{target}.mid"
+title = "Mid"
+expand = "wrapper3"
+description = "{target.description}{target.description}"
+
+[template.expand_vars]
+pack_root = "/z"
+`
+	threeHopLastWrapper = `
+formula = "wrapper3"
+type = "expansion"
+version = 1
+
+[[template]]
+id = "{target}.last"
+title = "Last"
+description = "{target.description}"
+`
+)
+
+func TestCompilePackRoot_ThreeHopStubCarriesSpansThroughRepeatedCopies(t *testing.T) {
+	step, _ := compileForwardedWrappers(t, "../assets/forwarded.md",
+		paddedPrompt("run {{pack_root}}/bin/tool\n", descriptionFileInlineMaxBytes+1),
+		[]string{threeHopFirstWrapper, threeHopSecondWrapper, threeHopLastWrapper}, ".last",
+		"", `[template.expand_vars]
+pack_root = "/inner"
+`, chosenVars)
+	assertPackRootAssignments(t, step, "/z", "/example", "/z", "/z", "/example", "/z")
+}
+
+func stubWithBody(prefix, body, suffix string) *Step {
+	return &Step{
+		ID:                          "stub",
+		Title:                       "Stub",
+		Description:                 prefix + body + suffix,
+		DescriptionFileResolvedPath: "/p/prompt.md",
+		StubVariableSpans:           []descriptionSpan{{start: len(prefix), end: len(prefix) + len(body)}},
+	}
+}
+
+func spanTexts(description string, spans []descriptionSpan) []string {
+	texts := make([]string, 0, len(spans))
+	for _, span := range spans {
+		texts = append(texts, description[span.start:span.end])
+	}
+	return texts
+}
+
+const (
+	exampleBody = `pack_root="/example"`
+	formerBegin = "\x00gc-var-span-0-begin\x00"
+	formerEnd   = "\x00gc-var-span-0-end\x00"
+)
+
+func TestSubstituteExpandedDescription_TargetTitleHoldingFormerMarkersIsNotASpan(t *testing.T) {
+	target := stubWithBody("head\n", exampleBody, "\ntail")
+	target.Title = formerBegin + `pack_root="/title"` + formerEnd
+	tmpl := &Step{Description: "{target.title}\n{target.description}"}
+	got, _, spans := substituteExpandedDescription(tmpl, target, nil)
+	if want := target.Title + "\n" + target.Description; got != want {
+		t.Fatalf("description = %q, want %q", got, want)
+	}
+	if texts := spanTexts(got, spans); !slices.Equal(texts, []string{exampleBody}) {
+		t.Errorf("spans = %q, want only the real body", texts)
+	}
+}
+
+func TestSubstituteExpandedDescription_TargetIDHoldingFormerMarkersIsNotASpan(t *testing.T) {
+	target := stubWithBody("head\n", exampleBody, "\ntail")
+	target.ID = formerBegin + "id" + formerEnd
+	tmpl := &Step{Description: "{target}|{target.id}\n{target.description}"}
+	got, _, spans := substituteExpandedDescription(tmpl, target, nil)
+	if want := target.ID + "|" + target.ID + "\n" + target.Description; got != want {
+		t.Fatalf("description = %q, want %q", got, want)
+	}
+	if texts := spanTexts(got, spans); !slices.Equal(texts, []string{exampleBody}) {
+		t.Errorf("spans = %q, want only the real body", texts)
+	}
+}
+
+func TestSubstituteExpandedDescription_VarAssembledFormerMarkersIsNotASpan(t *testing.T) {
+	target := stubWithBody("head\n", exampleBody, "\ntail")
+	tmpl := &Step{Description: "{target.description}\n\x00gc-var-{a}-0-begin\x00x\x00gc-var-{a}{b}0-end\x00"}
+	vars := map[string]string{"a": "span", "b": "-"}
+	got, _, spans := substituteExpandedDescription(tmpl, target, vars)
+	if want := target.Description + "\n" + formerBegin + "x" + formerEnd; got != want {
+		t.Fatalf("description = %q, want %q", got, want)
+	}
+	if texts := spanTexts(got, spans); !slices.Equal(texts, []string{exampleBody}) {
+		t.Errorf("spans = %q, want only the real body", texts)
+	}
+}
+
+func TestSubstituteExpandedDescription_SpansNextToPlaceholderBoundary(t *testing.T) {
+	target := stubWithBody("head\n", exampleBody, "")
+	for name, template := range map[string]string{
+		"adjacent copies": "{target.description}{target.description}",
+		"text before":     "A{target.description}",
+		"text after":      "{target.description}B",
+		"title between":   "{target.description}{target.title}{target.description}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, _, spans := substituteExpandedDescription(&Step{Description: template}, target, nil)
+			want := strings.ReplaceAll(strings.ReplaceAll(template, "{target.description}", target.Description), "{target.title}", target.Title)
+			if got != want {
+				t.Fatalf("description = %q, want %q", got, want)
+			}
+			if texts := spanTexts(got, spans); len(texts) != strings.Count(template, "{target.description}") {
+				t.Fatalf("spans = %q, want one body per copy", texts)
+			} else {
+				for _, text := range texts {
+					if text != exampleBody {
+						t.Errorf("span text = %q, want %q", text, exampleBody)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSubstituteExpandedDescription_MissingPackRootBindingKeepsBodiesAndSpans(t *testing.T) {
+	target := stubWithBody("head\n", exampleBody, "\ntail")
+	tmpl := &Step{Description: "{target.description}\n{y}\n{target.description}"}
+	got, _, spans := substituteExpandedDescription(tmpl, target, map[string]string{"y": "a longer value"})
+	if want := target.Description + "\na longer value\n" + target.Description; got != want {
+		t.Fatalf("description = %q, want %q", got, want)
+	}
+	if texts := spanTexts(got, spans); !slices.Equal(texts, []string{exampleBody, exampleBody}) {
+		t.Errorf("spans = %q, want both bodies", texts)
+	}
+}
+
+func TestSubstituteExpandedDescription_StubWithoutVariablesBlockHasNoSpans(t *testing.T) {
+	target := stubWithBody("head\n", "", "\ntail")
+	target.StubVariableSpans = nil
+	tmpl := &Step{Description: "{target.description}{target.description}"}
+	if _, _, spans := substituteExpandedDescription(tmpl, target, map[string]string{packRootVarName: "/r"}); len(spans) != 0 {
+		t.Errorf("spans = %v, want none", spans)
+	}
+}
+
+func TestSubstituteExpandedDescription_RebindsOnlyInsideCarriedSpansAfterLengthChange(t *testing.T) {
+	target := stubWithBody("head\n", `pack_root="/old"`, "\ntail")
+	tmpl := &Step{Description: "{k}{target.description}{k}\n" + exampleBody + "\n{target.description}"}
+	got, _, spans := substituteExpandedDescription(tmpl, target, map[string]string{"k": "a much longer value", packRootVarName: "/new"})
+	if texts := spanTexts(got, spans); !slices.Equal(texts, []string{`pack_root="/new"`, `pack_root="/new"`}) {
+		t.Errorf("spans = %q", texts)
+	}
+	if !strings.Contains(got, "\n"+exampleBody+"\n") {
+		t.Errorf("wrapper text changed: %q", got)
+	}
+}
+
+func TestExpandLoopIteration_CarriesSpansThroughLengthChangingVars(t *testing.T) {
+	body := stubWithBody("{item} head\n", `pack_root="/{item}"`, "\n{item} tail")
+	step := &Step{ID: "loop", Loop: &LoopSpec{Body: []*Step{body}}}
+	steps, err := expandLoopIteration(step, 0, map[string]string{"item": "a much longer value"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := steps[0]
+	if texts := spanTexts(got.Description, got.StubVariableSpans); !slices.Equal(texts, []string{`pack_root="/a much longer value"`}) {
+		t.Errorf("spans = %q in %q", texts, got.Description)
+	}
+}
+
+func TestExpandLoopIteration_IterVarAssemblingFormerMarkersIsNotASpan(t *testing.T) {
+	body := stubWithBody("\x00gc-var-{a}-0-begin\x00 ", exampleBody, " \x00gc-var-{a}-0-end\x00")
+	step := &Step{ID: "loop", Loop: &LoopSpec{Body: []*Step{body}}}
+	steps, err := expandLoopIteration(step, 0, map[string]string{"a": "span"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := steps[0]
+	if want := formerBegin + " " + exampleBody + " " + formerEnd; got.Description != want {
+		t.Fatalf("description = %q, want %q", got.Description, want)
+	}
+	if texts := spanTexts(got.Description, got.StubVariableSpans); !slices.Equal(texts, []string{exampleBody}) {
+		t.Errorf("spans = %q", texts)
+	}
+}
+
+func TestSubstituteExpandedDescription_SpansSurviveALoopPassBetweenForwardings(t *testing.T) {
+	first, _, spans := substituteExpandedDescription(
+		&Step{Description: "W {target.description} /W"},
+		stubWithBody("head\n", `pack_root="/a"`, "\ntail"), map[string]string{packRootVarName: "/b"})
+	middle := &Step{
+		ID: "mid", Description: "{item}\n" + first, DescriptionFileResolvedPath: "/p/prompt.md",
+		StubVariableSpans: shiftSpans(spans, len("{item}\n")),
+	}
+	steps, err := expandLoopIteration(&Step{ID: "loop", Loop: &LoopSpec{Body: []*Step{middle}}}, 0, map[string]string{"item": "much longer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, finalSpans := substituteExpandedDescription(
+		&Step{Description: "{target.description}\n{target.description}"}, steps[0], map[string]string{packRootVarName: "/c"})
+	if got := packRootAssignments(got); !slices.Equal(got, []string{"/c", "/c"}) {
+		t.Errorf("assignments = %q", got)
+	}
+	if texts := spanTexts(got, finalSpans); !slices.Equal(texts, []string{`pack_root="/c"`, `pack_root="/c"`}) {
+		t.Errorf("spans = %q", texts)
+	}
+}
+
+func shiftSpans(spans []descriptionSpan, by int) []descriptionSpan {
+	shifted := make([]descriptionSpan, 0, len(spans))
+	for _, span := range spans {
+		shifted = append(shifted, descriptionSpan{start: span.start + by, end: span.end + by})
+	}
+	return shifted
+}
+
+func TestCloneStep_CarriesIndependentSpans(t *testing.T) {
+	original := stubWithBody("head\n", exampleBody, "")
+	clone := cloneStep(original)
+	clone.StubVariableSpans[0].start = 99
+	if original.StubVariableSpans[0].start == 99 {
+		t.Error("clone shares its span slice with the original")
+	}
+}
+
+func TestRenderExplicitPackRoot_ClearsSpans(t *testing.T) {
+	root := "/r"
+	step := stubWithBody("head\n", exampleBody, "")
+	step.ExplicitPackRoot = &root
+	renderExplicitPackRootSteps([]*Step{step})
+	if step.StubVariableSpans != nil {
+		t.Errorf("spans = %v, want none after a render pass", step.StubVariableSpans)
 	}
 }
