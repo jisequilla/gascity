@@ -1162,7 +1162,7 @@ func descriptionFileReferenceDescription(rawPath, resolvedPath string, size int,
 	}
 	slices.Sort(keys)
 	if len(keys) > 0 {
-		b.WriteString("\n## Formula Variables\n\n")
+		b.WriteString(stubVariablesHeader)
 		b.WriteString("Use these resolved formula values when interpreting `{{...}}` placeholders in the prompt file:\n\n")
 		b.WriteString("```bash\n")
 		for _, name := range keys {

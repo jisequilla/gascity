@@ -288,15 +288,19 @@ func substituteResolvedStubVars(value string, vars map[string]string) string {
 }
 
 // rebindStubPackRootVariable points the pack_root entry of a forwarded stub's
-// Formula Variables block at the final expansion binding. The block was
-// resolved against the binding of the expansion that built the stub, which an
-// inner expand_vars may override.
-func rebindStubPackRootVariable(value string, vars map[string]string) string {
+// generated Formula Variables block at the final expansion binding. The block
+// was resolved against the binding of the expansion that built the stub, which
+// an inner expand_vars may override. Text before the block is left untouched.
+func rebindStubPackRootVariable(stub string, vars map[string]string) string {
 	root, ok := vars[packRootVarName]
 	if !ok {
-		return value
+		return stub
 	}
-	return stubPackRootVariable.ReplaceAllLiteralString(value, packRootVarName+`="`+root+`"`)
+	head, block, found := strings.Cut(stub, stubVariablesHeader)
+	if !found {
+		return stub
+	}
+	return head + stubVariablesHeader + stubPackRootVariable.ReplaceAllLiteralString(block, packRootVarName+`="`+root+`"`)
 }
 
 // substituteSingleBraceVars substitutes {name} placeholders and leaves every
@@ -355,6 +359,9 @@ func substituteExpandedDescription(tmpl, target *Step, vars map[string]string) (
 			target.DescriptionFileResolvedPath,
 			targetPathToken,
 		)
+		if carriesResolvedTargetDescription {
+			targetForSubstitution.Description = rebindStubPackRootVariable(targetForSubstitution.Description, vars)
+		}
 	}
 
 	description := substituteDescriptionPreservingPath(
@@ -362,14 +369,9 @@ func substituteExpandedDescription(tmpl, target *Step, vars map[string]string) (
 		tmpl.DescriptionFileResolvedPath,
 		func(value string) string {
 			value = substituteTargetPlaceholders(value, &targetForSubstitution)
-			if tmpl.DescriptionFileResolvedPath != "" {
+			if tmpl.DescriptionFileResolvedPath != "" || carriesResolvedTargetDescription {
 				return keepPackRootInStubPathLines(value, func(v string) string {
 					return substituteResolvedStubVars(v, vars)
-				})
-			}
-			if carriesResolvedTargetDescription {
-				return keepPackRootInStubPathLines(value, func(v string) string {
-					return rebindStubPackRootVariable(substituteResolvedStubVars(v, vars), vars)
 				})
 			}
 			return substituteSingleBraceVars(value, vars)

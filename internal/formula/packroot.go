@@ -21,6 +21,10 @@ var packRootAssetRef = regexp.MustCompile("\\{\\{pack_root\\}\\}/assets/([^\\s\"
 // followed by /assets/<rel>, captures <rel>.
 var packRootReference = regexp.MustCompile("\\{\\{pack_root\\}\\}(?:/assets/([^\\s\"'`)\\]}<>]+))?")
 
+// stubVariablesHeader opens the Formula Variables block a description_file
+// stub generates (see descriptionFileReferenceDescription).
+const stubVariablesHeader = "\n## Formula Variables\n\n"
+
 // stubPackRootVariable matches the pack_root entry of a stub's Formula
 // Variables block.
 var stubPackRootVariable = regexp.MustCompile(`(?m)^pack_root=".*"$`)
