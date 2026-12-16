@@ -4601,3 +4601,70 @@ func TestInstantiateWithoutRootMetadataStampsNothing(t *testing.T) {
 		t.Fatalf("root carries %s=%q without RootMetadata", testRootMetaKey, got)
 	}
 }
+
+func TestInstantiateFragment_ExplicitPackRootIsDelivered(t *testing.T) {
+	prev := formula.IsFormulaV2Enabled()
+	formula.SetFormulaV2Enabled(true)
+	t.Cleanup(func() { formula.SetFormulaV2Enabled(prev) })
+
+	pack := t.TempDir()
+	dir := filepath.Join(pack, "formulas")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	body := `
+formula = "exp"
+type = "expansion"
+version = 1
+
+[vars.pack_root]
+description = "explicit pack root"
+default = "/declared/root"
+
+[[template]]
+id = "{target}.step"
+title = "Step"
+description = "run {{pack_root}}/assets/scripts/x.py"
+`
+	if err := os.WriteFile(filepath.Join(dir, "exp.toml"), []byte(body), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		vars map[string]string
+		want string
+	}{
+		"declared default": {nil, "run /declared/root/assets/scripts/x.py"},
+		"caller override":  {map[string]string{"pack_root": "/caller/root"}, "run /caller/root/assets/scripts/x.py"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := beads.NewMemStore()
+			root, err := store.Create(beads.Bead{Title: "Workflow root", Type: "task", Metadata: map[string]string{"gc.kind": "workflow"}})
+			if err != nil {
+				t.Fatalf("create root: %v", err)
+			}
+			fragment, err := formula.CompileExpansionFragment(context.Background(), "exp", []string{dir}, &formula.Step{ID: "t", Title: "T"}, tc.vars)
+			if err != nil {
+				t.Fatalf("CompileExpansionFragment: %v", err)
+			}
+			result, err := InstantiateFragment(context.Background(), beadstest.GraphMolecule(store), fragment, FragmentOptions{RootID: root.ID, Vars: tc.vars})
+			if err != nil {
+				t.Fatalf("InstantiateFragment: %v", err)
+			}
+			if len(result.IDMapping) != 1 {
+				t.Fatalf("created %d beads, want 1", len(result.IDMapping))
+			}
+			for _, id := range result.IDMapping {
+				bead, err := store.Get(id)
+				if err != nil {
+					t.Fatalf("get %s: %v", id, err)
+				}
+				if bead.Description != tc.want {
+					t.Errorf("Description = %q, want %q", bead.Description, tc.want)
+				}
+				if got, ok := bead.Metadata[beadmeta.PackRootMetadataKey]; ok {
+					t.Errorf("gc.pack_root = %q, want absent", got)
+				}
+			}
+		})
+	}
+}
