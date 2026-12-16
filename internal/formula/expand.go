@@ -287,6 +287,18 @@ func substituteResolvedStubVars(value string, vars map[string]string) string {
 	return protected
 }
 
+// rebindStubPackRootVariable points the pack_root entry of a forwarded stub's
+// Formula Variables block at the final expansion binding. The block was
+// resolved against the binding of the expansion that built the stub, which an
+// inner expand_vars may override.
+func rebindStubPackRootVariable(value string, vars map[string]string) string {
+	root, ok := vars[packRootVarName]
+	if !ok {
+		return value
+	}
+	return stubPackRootVariable.ReplaceAllLiteralString(value, packRootVarName+`="`+root+`"`)
+}
+
 // substituteSingleBraceVars substitutes {name} placeholders and leaves every
 // {{pack_root}} span untouched, so a later pass still sees the double-brace
 // form. Every other {{name}} takes the same substitution as without a
@@ -356,7 +368,9 @@ func substituteExpandedDescription(tmpl, target *Step, vars map[string]string) (
 				})
 			}
 			if carriesResolvedTargetDescription {
-				return substituteResolvedStubVars(value, vars)
+				return keepPackRootInStubPathLines(value, func(v string) string {
+					return rebindStubPackRootVariable(substituteResolvedStubVars(v, vars), vars)
+				})
 			}
 			return substituteSingleBraceVars(value, vars)
 		},

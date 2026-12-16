@@ -21,6 +21,10 @@ var packRootAssetRef = regexp.MustCompile("\\{\\{pack_root\\}\\}/assets/([^\\s\"
 // followed by /assets/<rel>, captures <rel>.
 var packRootReference = regexp.MustCompile("\\{\\{pack_root\\}\\}(?:/assets/([^\\s\"'`)\\]}<>]+))?")
 
+// stubPackRootVariable matches the pack_root entry of a stub's Formula
+// Variables block.
+var stubPackRootVariable = regexp.MustCompile(`(?m)^pack_root=".*"$`)
+
 // stubPathLine matches the two stub lines that name the prompt file. They echo
 // file names, which a render pass must not read as {{pack_root}} references.
 var stubPathLine = regexp.MustCompile("(?m)^- (?:Resolved prompt file|Original formula description_file): .*$")
