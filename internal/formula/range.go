@@ -92,10 +92,16 @@ func EvaluateExpr(expr string, vars map[string]string) (int, error) {
 
 // substituteVars replaces {varname} with values from vars map.
 func substituteVars(expr string, vars map[string]string) string {
+	return substituteVarsInSpanText(spanText{text: expr}, vars).text
+}
+
+// substituteVarsInSpanText is substituteVars for a description whose ranges
+// move with every edit.
+func substituteVarsInSpanText(expr spanText, vars map[string]string) spanText {
 	if vars == nil {
 		return expr
 	}
-	return rangeVarPattern.ReplaceAllStringFunc(expr, func(match string) string {
+	return expr.replaceFunc(rangeVarPattern, func(match string) string {
 		name := match[1 : len(match)-1] // Remove { and }
 		if val, ok := vars[name]; ok {
 			return val

@@ -123,12 +123,12 @@ func (p *Parser) renderPackRootWarned(steps []*Step, formulaName string, vars ma
 // keepPackRootInStubPathLines applies substitute while leaving {{pack_root}}
 // untouched on the stub's prompt file lines, so a file named after the
 // placeholder keeps its name for the render pass to protect.
-func keepPackRootInStubPathLines(value string, substitute func(string) string) string {
+func keepPackRootInStubPathLines(value spanText, substitute func(spanText) spanText) spanText {
 	const token = "\x00gc-stub-path-pack-root\x00"
-	protected := stubPathLine.ReplaceAllStringFunc(value, func(line string) string {
+	protected := value.replaceFunc(stubPathLine, func(line string) string {
 		return strings.ReplaceAll(line, packRootPlaceholder, token)
 	})
-	return strings.ReplaceAll(substitute(protected), token, packRootPlaceholder)
+	return substitute(protected).replaceAllString(token, packRootPlaceholder)
 }
 
 // substituteOutsideStubPaths applies substitute to a description while
@@ -265,72 +265,109 @@ type descriptionSpan struct {
 	start, end int
 }
 
-// spanMarkers returns a begin and an end marker that occur in none of texts.
-// They carry spans through substitution passes as inserted text, so a pass
-// that changes lengths cannot move a span off its bytes.
-func spanMarkers(texts ...string) (begin, end string) {
-	for n := 0; ; n++ {
-		begin = fmt.Sprintf("\x00gc-var-span-%d-begin\x00", n)
-		end = fmt.Sprintf("\x00gc-var-span-%d-end\x00", n)
-		clean := true
-		for _, text := range texts {
-			if strings.Contains(text, begin) || strings.Contains(text, end) {
-				clean = false
+// spanText is a description with the byte ranges of its recorded generated
+// variables bodies. Every edit goes through splice, which moves the ranges by
+// the output length at each insertion point, so no marker text is inserted
+// into the description and the description is never scanned for a block.
+type spanText struct {
+	text  string
+	spans []descriptionSpan
+}
+
+// splice replaces each match, given as ascending non-overlapping [start, end)
+// byte ranges of t.text, with the text piece(i) returns. A recorded range
+// moves with the text around it and grows or shrinks with an edit inside it;
+// the ranges a piece carries are shifted to its place in the output. A
+// carried range that overlaps one already kept is dropped.
+func (t spanText) splice(matches [][]int, piece func(i int) spanText) spanText {
+	if len(matches) == 0 {
+		return t
+	}
+	pieces := make([]spanText, len(matches))
+	var out strings.Builder
+	var inserted []descriptionSpan
+	last := 0
+	for i, m := range matches {
+		out.WriteString(t.text[last:m[0]])
+		pieces[i] = piece(i)
+		for _, span := range pieces[i].spans {
+			inserted = append(inserted, descriptionSpan{start: out.Len() + span.start, end: out.Len() + span.end})
+		}
+		out.WriteString(pieces[i].text)
+		last = m[1]
+	}
+	out.WriteString(t.text[last:])
+
+	move := func(point int, isEnd bool) int {
+		delta := 0
+		for i, m := range matches {
+			if point <= m[0] {
 				break
 			}
+			shift := len(pieces[i].text) - (m[1] - m[0])
+			if point < m[1] {
+				if isEnd {
+					return m[1] + delta + shift
+				}
+				return m[0] + delta
+			}
+			delta += shift
 		}
-		if clean {
-			return begin, end
-		}
+		return point + delta
 	}
-}
-
-// markSpans inserts begin and end around every valid span of text.
-func markSpans(text string, spans []descriptionSpan, begin, end string) string {
-	if len(spans) == 0 {
-		return text
+	spans := make([]descriptionSpan, 0, len(t.spans)+len(inserted))
+	for _, span := range t.spans {
+		spans = append(spans, descriptionSpan{start: move(span.start, false), end: move(span.end, true)})
 	}
-	var b strings.Builder
-	last := 0
+	spans = append(spans, inserted...)
+	slices.SortStableFunc(spans, func(a, b descriptionSpan) int { return a.start - b.start })
+	kept := spans[:0]
+	end := 0
 	for _, span := range spans {
-		if span.start < last || span.end < span.start || span.end > len(text) {
+		if span.start < end || span.end < span.start {
 			continue
 		}
-		b.WriteString(text[last:span.start])
-		b.WriteString(begin)
-		b.WriteString(text[span.start:span.end])
-		b.WriteString(end)
-		last = span.end
+		kept = append(kept, span)
+		end = span.end
 	}
-	b.WriteString(text[last:])
-	return b.String()
+	if len(kept) == 0 {
+		kept = nil
+	}
+	return spanText{text: out.String(), spans: kept}
 }
 
-// extractSpans removes the markers markSpans inserted and returns the text
-// with the spans of the bytes they enclosed.
-func extractSpans(text, begin, end string) (string, []descriptionSpan) {
-	if !strings.Contains(text, begin) {
-		return text, nil
+// replaceAll is strings.ReplaceAll that carries the ranges.
+func (t spanText) replaceAll(old string, with spanText) spanText {
+	if old == "" {
+		return t
 	}
-	var b strings.Builder
-	var spans []descriptionSpan
-	rest := text
-	for {
-		open := strings.Index(rest, begin)
-		if open < 0 {
+	var matches [][]int
+	for from := 0; ; {
+		at := strings.Index(t.text[from:], old)
+		if at < 0 {
 			break
 		}
-		closeAt := strings.Index(rest[open+len(begin):], end)
-		if closeAt < 0 {
-			break
-		}
-		closeAt += open + len(begin)
-		b.WriteString(rest[:open])
-		start := b.Len()
-		b.WriteString(rest[open+len(begin) : closeAt])
-		spans = append(spans, descriptionSpan{start: start, end: b.Len()})
-		rest = rest[closeAt+len(end):]
+		matches = append(matches, []int{from + at, from + at + len(old)})
+		from += at + len(old)
 	}
-	b.WriteString(rest)
-	return b.String(), spans
+	return t.splice(matches, func(int) spanText { return with })
+}
+
+// replaceAllString is replaceAll with a replacement that carries no ranges.
+func (t spanText) replaceAllString(old, replacement string) spanText {
+	return t.replaceAll(old, spanText{text: replacement})
+}
+
+// replaceFunc is regexp.ReplaceAllStringFunc that carries the ranges.
+func (t spanText) replaceFunc(re *regexp.Regexp, replace func(match string) string) spanText {
+	matches := re.FindAllStringIndex(t.text, -1)
+	return t.splice(matches, func(i int) spanText {
+		return spanText{text: replace(t.text[matches[i][0]:matches[i][1]])}
+	})
+}
+
+// plainText applies a string substitution to a description whose ranges no
+// longer matter and drops them.
+func plainText(substitute func(string) string) func(spanText) spanText {
+	return func(t spanText) spanText { return spanText{text: substitute(t.text)} }
 }

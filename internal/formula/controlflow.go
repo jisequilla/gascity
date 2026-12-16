@@ -230,25 +230,19 @@ func expandLoopIteration(step *Step, iteration int, iterVars map[string]string) 
 		// only the already-resolved path embedded in an oversized
 		// description_file stub (gastownhall/gascity#4860).
 		title := substituteLoopVars(bodyStep.Title, iterVars)
-		texts := []string{bodyStep.Description}
-		for _, value := range iterVars {
-			texts = append(texts, value)
-		}
-		begin, end := spanMarkers(texts...)
-		description := substituteDescriptionPreservingPath(
-			markSpans(bodyStep.Description, bodyStep.StubVariableSpans, begin, end),
+		description := substituteSpanTextPreservingPath(
+			spanText{text: bodyStep.Description, spans: bodyStep.StubVariableSpans},
 			bodyStep.DescriptionFileResolvedPath,
-			func(value string) string {
-				return substituteLoopVars(value, iterVars)
+			func(value spanText) spanText {
+				return substituteLoopVarsInSpanText(value, iterVars)
 			},
 		)
-		description, spans := extractSpans(description, begin, end)
 
 		clone := cloneStep(bodyStep)
 		clone.ID = iterID
 		clone.Title = title
-		clone.Description = description
-		clone.StubVariableSpans = spans
+		clone.Description = description.text
+		clone.StubVariableSpans = description.spans
 		clone.Timeout = substituteLoopVars(bodyStep.Timeout, iterVars)
 		clone.SourceLocation = fmt.Sprintf("%s.iter%d", bodyStep.SourceLocation, iteration)
 
@@ -280,11 +274,17 @@ func expandLoopIteration(step *Step, iteration int, iterVars map[string]string) 
 
 // substituteLoopVars replaces {varname} placeholders with values from vars map.
 func substituteLoopVars(s string, vars map[string]string) string {
-	if vars == nil || s == "" {
+	return substituteLoopVarsInSpanText(spanText{text: s}, vars).text
+}
+
+// substituteLoopVarsInSpanText is substituteLoopVars for a description whose
+// ranges move with every edit.
+func substituteLoopVarsInSpanText(s spanText, vars map[string]string) spanText {
+	if vars == nil || s.text == "" {
 		return s
 	}
 	for k, v := range vars {
-		s = strings.ReplaceAll(s, "{"+k+"}", v)
+		s = s.replaceAllString("{"+k+"}", v)
 	}
 	return s
 }

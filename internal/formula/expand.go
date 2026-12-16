@@ -255,21 +255,26 @@ func countStepIDs(steps []*Step, counts map[string]int) {
 // substituteDescriptionPreservingPath applies substitute to every description
 // segment except the already-resolved oversized description_file path.
 func substituteDescriptionPreservingPath(description, resolvedPath string, substitute func(string) string) string {
+	return substituteSpanTextPreservingPath(spanText{text: description}, resolvedPath, plainText(substitute)).text
+}
+
+// substituteSpanTextPreservingPath is substituteDescriptionPreservingPath for a
+// description whose recorded ranges move with every edit.
+func substituteSpanTextPreservingPath(description spanText, resolvedPath string, substitute func(spanText) spanText) spanText {
 	if resolvedPath == "" {
 		return substitute(description)
 	}
 
 	const token = "\x00gc-description-file-resolved-path\x00"
-	protected := strings.ReplaceAll(description, resolvedPath, token)
-	return strings.ReplaceAll(substitute(protected), token, resolvedPath)
+	return substitute(description.replaceAllString(resolvedPath, token)).replaceAllString(token, resolvedPath)
 }
 
 // substituteResolvedStubVars resolves both {{name}} values in the generated
 // Formula Variables block and ordinary {name} expansion placeholders without
 // recursively substituting inside the resolved values themselves.
-func substituteResolvedStubVars(value string, vars map[string]string) string {
+func substituteResolvedStubVars(value spanText, vars map[string]string) spanText {
 	var replacements []string
-	protected := varPattern.ReplaceAllStringFunc(value, func(match string) string {
+	protected := value.replaceFunc(varPattern, func(match string) string {
 		name := match[2 : len(match)-2]
 		replacement := match
 		if resolved, ok := vars[name]; ok {
@@ -279,10 +284,9 @@ func substituteResolvedStubVars(value string, vars map[string]string) string {
 		replacements = append(replacements, replacement)
 		return token
 	})
-	protected = substituteVars(protected, vars)
+	protected = substituteVarsInSpanText(protected, vars)
 	for i, replacement := range replacements {
-		token := fmt.Sprintf("\x00gc-description-formula-var-%d\x00", i)
-		protected = strings.ReplaceAll(protected, token, replacement)
+		protected = protected.replaceAllString(fmt.Sprintf("\x00gc-description-formula-var-%d\x00", i), replacement)
 	}
 	return protected
 }
@@ -323,18 +327,18 @@ func rebindStubPackRootVariable(stub string, spans []descriptionSpan, vars map[s
 // {{pack_root}} span untouched, so a later pass still sees the double-brace
 // form. Every other {{name}} takes the same substitution as without a
 // pack_root reference.
-func substituteSingleBraceVars(value string, vars map[string]string) string {
+func substituteSingleBraceVars(value spanText, vars map[string]string) spanText {
 	var spans []string
-	protected := varPattern.ReplaceAllStringFunc(value, func(match string) string {
+	protected := value.replaceFunc(varPattern, func(match string) string {
 		if match != packRootPlaceholder {
 			return match
 		}
 		spans = append(spans, match)
 		return fmt.Sprintf("\x00gc-double-brace-var-%d\x00", len(spans)-1)
 	})
-	protected = substituteVars(protected, vars)
+	protected = substituteVarsInSpanText(protected, vars)
 	for i, span := range spans {
-		protected = strings.ReplaceAll(protected, fmt.Sprintf("\x00gc-double-brace-var-%d\x00", i), span)
+		protected = protected.replaceAllString(fmt.Sprintf("\x00gc-double-brace-var-%d\x00", i), span)
 	}
 	return protected
 }
@@ -363,7 +367,9 @@ func forwardTargetPackRoot(expanded, tmpl, target *Step) {
 // substituteExpandedDescription expands all non-path portions of a template
 // description and carries the protected path and the recorded generated
 // variables spans through target-description composition so a later expansion
-// can protect and rebind them again.
+// can protect and rebind them again. The spans travel as offsets: each edit
+// moves them by the length it adds or removes, and the composed text is never
+// scanned for them.
 func substituteExpandedDescription(tmpl, target *Step, vars map[string]string) (string, string, []descriptionSpan) {
 	const targetPathToken = "\x00gc-target-description-file-resolved-path\x00"
 	carriesResolvedTargetDescription := target.DescriptionFileResolvedPath != "" &&
@@ -373,43 +379,30 @@ func substituteExpandedDescription(tmpl, target *Step, vars map[string]string) (
 	if carriesResolvedTargetDescription {
 		targetDescription, targetSpans = rebindStubPackRootVariable(targetDescription, targetSpans, vars)
 	}
-	texts := []string{tmpl.Description, targetDescription}
-	for _, value := range vars {
-		texts = append(texts, value)
-	}
-	begin, end := spanMarkers(texts...)
-
-	targetForSubstitution := *target
-	targetForSubstitution.Description = markSpans(targetDescription, targetSpans, begin, end)
+	targetText := spanText{text: targetDescription, spans: targetSpans}
 	if target.DescriptionFileResolvedPath != "" {
-		targetForSubstitution.Description = strings.ReplaceAll(
-			targetForSubstitution.Description,
-			target.DescriptionFileResolvedPath,
-			targetPathToken,
-		)
+		targetText = targetText.replaceAllString(target.DescriptionFileResolvedPath, targetPathToken)
 	}
 
-	description := substituteDescriptionPreservingPath(
-		markSpans(tmpl.Description, tmpl.StubVariableSpans, begin, end),
+	description := substituteSpanTextPreservingPath(
+		spanText{text: tmpl.Description, spans: tmpl.StubVariableSpans},
 		tmpl.DescriptionFileResolvedPath,
-		func(value string) string {
-			value = substituteTargetPlaceholders(value, &targetForSubstitution)
+		func(value spanText) spanText {
+			value = substituteTargetPlaceholdersInSpanText(value, target, targetText)
 			if tmpl.DescriptionFileResolvedPath != "" || carriesResolvedTargetDescription {
-				return keepPackRootInStubPathLines(value, func(v string) string {
+				return keepPackRootInStubPathLines(value, func(v spanText) spanText {
 					return substituteResolvedStubVars(v, vars)
 				})
 			}
 			return substituteSingleBraceVars(value, vars)
 		},
-	)
-	description = strings.ReplaceAll(description, targetPathToken, target.DescriptionFileResolvedPath)
-	description, spans := extractSpans(description, begin, end)
+	).replaceAllString(targetPathToken, target.DescriptionFileResolvedPath)
 
 	resolvedPath := tmpl.DescriptionFileResolvedPath
 	if resolvedPath == "" && carriesResolvedTargetDescription {
 		resolvedPath = target.DescriptionFileResolvedPath
 	}
-	return description, resolvedPath, spans
+	return description.text, resolvedPath, description.spans
 }
 
 // expandStep expands a target step using the given template.
@@ -613,23 +606,20 @@ func canResolveStepCondition(condition string, vars map[string]string) (bool, er
 
 // substituteTargetPlaceholders replaces {target} and {target.*} placeholders.
 func substituteTargetPlaceholders(s string, target *Step) string {
-	if s == "" {
+	return substituteTargetPlaceholdersInSpanText(spanText{text: s}, target, spanText{text: target.Description}).text
+}
+
+// substituteTargetPlaceholdersInSpanText is substituteTargetPlaceholders for a
+// description whose ranges move with every edit. description is the text, with
+// its own ranges, that {target.description} takes.
+func substituteTargetPlaceholdersInSpanText(s spanText, target *Step, description spanText) spanText {
+	if s.text == "" {
 		return s
 	}
-
-	// Replace {target} with target step ID
-	s = strings.ReplaceAll(s, "{target}", target.ID)
-
-	// Replace {target.id} with target step ID
-	s = strings.ReplaceAll(s, "{target.id}", target.ID)
-
-	// Replace {target.title} with target step title
-	s = strings.ReplaceAll(s, "{target.title}", target.Title)
-
-	// Replace {target.description} with target step description
-	s = strings.ReplaceAll(s, "{target.description}", target.Description)
-
-	return s
+	s = s.replaceAllString("{target}", target.ID)
+	s = s.replaceAllString("{target.id}", target.ID)
+	s = s.replaceAllString("{target.title}", target.Title)
+	return s.replaceAll("{target.description}", description)
 }
 
 // mergeVars merges formula default vars with rule overrides.
