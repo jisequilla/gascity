@@ -1162,9 +1162,7 @@ func descriptionFileReferenceDescription(rawPath, resolvedPath string, size int,
 	}
 	slices.Sort(keys)
 	if len(keys) > 0 {
-		b.WriteString(stubVariablesHeader)
-		b.WriteString("Use these resolved formula values when interpreting `{{...}}` placeholders in the prompt file:\n\n")
-		b.WriteString(stubVariablesFenceOpen)
+		b.WriteString(stubVariablesOpening)
 		for _, name := range keys {
 			fmt.Fprintf(&b, "%s=\"{{%s}}\"\n", name, name)
 		}

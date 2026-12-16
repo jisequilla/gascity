@@ -289,6 +289,9 @@ func substituteResolvedStubVars(value string, vars map[string]string) string {
 
 // rebindStubPackRootVariable points the pack_root entry of every generated
 // Formula Variables block in a forwarded stub at the final expansion binding.
+// A block is recognized only by the generated opening in full (heading,
+// explanatory sentence and bash fence), so wrapper text that merely repeats
+// the heading or a fence stays byte-identical.
 // A block was resolved against the binding of the expansion that built the
 // stub, which an inner expand_vars may override, and a wrapper that repeats
 // {target.description} carries one block per copy. Only the assignment inside
@@ -303,16 +306,11 @@ func rebindStubPackRootVariable(stub string, vars map[string]string) string {
 	var out strings.Builder
 	rest := stub
 	for {
-		headerAt := strings.Index(rest, stubVariablesHeader)
-		if headerAt < 0 {
+		openAt := strings.Index(rest, stubVariablesOpening)
+		if openAt < 0 {
 			break
 		}
-		blockAt := headerAt + len(stubVariablesHeader)
-		open := strings.Index(rest[blockAt:], stubVariablesFenceOpen)
-		if open < 0 {
-			break
-		}
-		start := blockAt + open + len(stubVariablesFenceOpen)
+		start := openAt + len(stubVariablesOpening)
 		end := strings.Index(rest[start:], stubVariablesFenceClose)
 		if end < 0 {
 			break

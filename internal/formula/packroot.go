@@ -25,12 +25,21 @@ var packRootReference = regexp.MustCompile("\\{\\{pack_root\\}\\}(?:/assets/([^\
 // stub generates (see descriptionFileReferenceDescription).
 const stubVariablesHeader = "\n## Formula Variables\n\n"
 
+// stubVariablesIntro is the sentence the stub emits between the Formula
+// Variables heading and the fence.
+const stubVariablesIntro = "Use these resolved formula values when interpreting `{{...}}` placeholders in the prompt file:\n\n"
+
 // stubVariablesFenceOpen and stubVariablesFenceClose delimit the bash fence
 // holding the generated assignments in a stub's Formula Variables block.
 const (
 	stubVariablesFenceOpen  = "```bash\n"
 	stubVariablesFenceClose = "```\n"
 )
+
+// stubVariablesOpening is the complete contiguous text that opens a generated
+// Formula Variables block: heading, explanatory sentence and bash fence.
+// Wrapper text that repeats only part of it is not a generated block.
+const stubVariablesOpening = stubVariablesHeader + stubVariablesIntro + stubVariablesFenceOpen
 
 // stubPackRootVariable matches the pack_root entry of a stub's Formula
 // Variables block.
