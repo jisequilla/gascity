@@ -203,6 +203,9 @@ pack_root = "/inner"
 func TestCompilePackRoot_TwiceForwardedStubKeepsLiteralLineAfterBlock(t *testing.T) {
 	step := compileTwiceForwardedStub(t, "{target.description}\npack_root=\"/example\"")
 	assertStubPackRootVariable(t, step, "/w", "/chosen")
+	if strings.Contains(step.Description, "/inner") {
+		t.Errorf("a stale /inner root remains:\n%s", step.Description)
+	}
 	if !strings.HasSuffix(strings.TrimRight(step.Description, "\n"), "\npack_root=\"/example\"") {
 		t.Errorf("literal pack_root line after the block changed:\n%s", step.Description)
 	}
@@ -214,10 +217,50 @@ func TestCompilePackRoot_TwiceForwardedStubKeepsLiteralLineAfterBlock(t *testing
 func TestCompilePackRoot_TwiceForwardedStubKeepsLiteralLineBeforeBlock(t *testing.T) {
 	step := compileTwiceForwardedStub(t, "pack_root=\"/example\"\n{target.description}")
 	assertStubPackRootVariable(t, step, "/w", "/chosen")
+	if strings.Contains(step.Description, "/inner") {
+		t.Errorf("a stale /inner root remains:\n%s", step.Description)
+	}
 	if !strings.HasPrefix(step.Description, "pack_root=\"/example\"\n") {
 		t.Errorf("literal pack_root line before the block changed:\n%.200s", step.Description)
 	}
 	if got := strings.Count(step.Description, "pack_root=\"/w\""); got != 1 {
 		t.Errorf("pack_root=\"/w\" appears %d times, want 1:\n%s", got, step.Description)
+	}
+}
+
+func TestCompilePackRoot_TwiceForwardedStubKeepsTrailingLiteralLineWithNewline(t *testing.T) {
+	step := compileTwiceForwardedStub(t, "{target.description}\npack_root=\"/example\"\n")
+	assertStubPackRootVariable(t, step, "/w", "/chosen")
+	if strings.Contains(step.Description, "/inner") {
+		t.Errorf("a stale /inner root remains:\n%s", step.Description)
+	}
+	if !strings.HasSuffix(step.Description, "\npack_root=\"/example\"\n") {
+		t.Errorf("literal pack_root line after the block changed:\n%s", step.Description)
+	}
+	if got := strings.Count(step.Description, "pack_root=\"/w\""); got != 1 {
+		t.Errorf("pack_root=\"/w\" appears %d times, want 1:\n%s", got, step.Description)
+	}
+}
+
+func TestCompilePackRoot_TwiceForwardedStubRebindsEveryCopy(t *testing.T) {
+	step := compileTwiceForwardedStub(t, "{target.description}\n{target.description}")
+	if strings.Contains(step.Description, "/inner") || strings.Contains(step.Description, "/chosen") {
+		t.Errorf("a stale root remains:\n%s", step.Description)
+	}
+	if got := strings.Count(step.Description, "pack_root=\"/w\""); got != 2 {
+		t.Errorf("pack_root=\"/w\" appears %d times, want 2:\n%s", got, step.Description)
+	}
+}
+
+func TestCompilePackRoot_TwiceForwardedStubRebindsEveryCopyAroundLiteralLine(t *testing.T) {
+	step := compileTwiceForwardedStub(t, "{target.description}\npack_root=\"/example\"\n{target.description}")
+	if strings.Contains(step.Description, "/inner") || strings.Contains(step.Description, "/chosen") {
+		t.Errorf("a stale root remains:\n%s", step.Description)
+	}
+	if got := strings.Count(step.Description, "pack_root=\"/w\""); got != 2 {
+		t.Errorf("pack_root=\"/w\" appears %d times, want 2:\n%s", got, step.Description)
+	}
+	if got := strings.Count(step.Description, "\npack_root=\"/example\"\n"); got != 1 {
+		t.Errorf("literal pack_root line appears %d times, want 1:\n%s", got, step.Description)
 	}
 }
