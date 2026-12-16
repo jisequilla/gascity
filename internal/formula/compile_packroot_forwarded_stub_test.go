@@ -21,6 +21,13 @@ func compileForwardedStub(t *testing.T, rawPath, outerHeader, outerExtra, wfVars
 // wrapper formula supplied by the caller.
 func compileForwardedAsset(t *testing.T, rawPath, assetContent, wrapper, outerHeader, outerExtra, wfVars string) (RecipeStep, string) {
 	t.Helper()
+	return compileForwardedChain(t, rawPath, assetContent, wrapper, "", "over.run.wrap", outerHeader, outerExtra, wfVars)
+}
+
+// compileForwardedChain is compileForwardedAsset with an optional second
+// wrapper formula, named wrapper2, and the suffix of the step to return.
+func compileForwardedChain(t *testing.T, rawPath, assetContent, wrapper, wrapper2, stepSuffix, outerHeader, outerExtra, wfVars string) (RecipeStep, string) {
+	t.Helper()
 	packDir := t.TempDir()
 	formulasDir := filepath.Join(packDir, "formulas")
 	promptFile := filepath.Join(packDir, "assets", filepath.FromSlash(strings.TrimPrefix(rawPath, "../assets/")))
@@ -37,6 +44,9 @@ expand = "wrapper"
 description_file = "`+rawPath+`"
 `+outerExtra)
 	writePackRootFile(t, filepath.Join(formulasDir, "wrapper.toml"), wrapper)
+	if wrapper2 != "" {
+		writePackRootFile(t, filepath.Join(formulasDir, "wrapper2.toml"), wrapper2)
+	}
 	writePackRootFile(t, filepath.Join(formulasDir, "wf.toml"), `
 formula = "wf"
 version = 1
@@ -50,7 +60,7 @@ expand = "outer"
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
-	return recipeStepByID(t, recipe, "over.run.wrap"), promptFile
+	return recipeStepByID(t, recipe, stepSuffix), promptFile
 }
 
 func assertStubPackRootVariable(t *testing.T, step RecipeStep, want, unwanted string) {
@@ -147,5 +157,67 @@ pack_root = "/inner"
 	}
 	if strings.Contains(step.Description, "/inner") || strings.Contains(step.Description, "/chosen") {
 		t.Errorf("a pack_root line was generated for an asset with no variables:\n%s", step.Description)
+	}
+}
+
+const lastWrapperFormula = `
+formula = "wrapper2"
+type = "expansion"
+version = 1
+
+[[template]]
+id = "{target}.last"
+title = "Last"
+description = "{target.description}"
+`
+
+func firstWrapperFormula(description string) string {
+	return `
+formula = "wrapper"
+type = "expansion"
+version = 1
+
+[[template]]
+id = "{target}.wrap"
+title = "Wrap"
+expand = "wrapper2"
+description = """
+` + description + `"""
+
+[template.expand_vars]
+pack_root = "/w"
+`
+}
+
+func compileTwiceForwardedStub(t *testing.T, firstDescription string) RecipeStep {
+	t.Helper()
+	step, _ := compileForwardedChain(t, "../assets/forwarded.md",
+		paddedPrompt("run {{pack_root}}/bin/tool\n", descriptionFileInlineMaxBytes+1),
+		firstWrapperFormula(firstDescription), lastWrapperFormula, ".last",
+		"", `[template.expand_vars]
+pack_root = "/inner"
+`, chosenVars)
+	return step
+}
+
+func TestCompilePackRoot_TwiceForwardedStubKeepsLiteralLineAfterBlock(t *testing.T) {
+	step := compileTwiceForwardedStub(t, "{target.description}\npack_root=\"/example\"")
+	assertStubPackRootVariable(t, step, "/w", "/chosen")
+	if !strings.HasSuffix(strings.TrimRight(step.Description, "\n"), "\npack_root=\"/example\"") {
+		t.Errorf("literal pack_root line after the block changed:\n%s", step.Description)
+	}
+	if got := strings.Count(step.Description, "pack_root=\"/w\""); got != 1 {
+		t.Errorf("pack_root=\"/w\" appears %d times, want 1:\n%s", got, step.Description)
+	}
+}
+
+func TestCompilePackRoot_TwiceForwardedStubKeepsLiteralLineBeforeBlock(t *testing.T) {
+	step := compileTwiceForwardedStub(t, "pack_root=\"/example\"\n{target.description}")
+	assertStubPackRootVariable(t, step, "/w", "/chosen")
+	if !strings.HasPrefix(step.Description, "pack_root=\"/example\"\n") {
+		t.Errorf("literal pack_root line before the block changed:\n%.200s", step.Description)
+	}
+	if got := strings.Count(step.Description, "pack_root=\"/w\""); got != 1 {
+		t.Errorf("pack_root=\"/w\" appears %d times, want 1:\n%s", got, step.Description)
 	}
 }
