@@ -36,9 +36,10 @@ const (
 	stubVariablesFenceClose = "```\n"
 )
 
-// stubVariablesOpening is the complete contiguous text that opens a generated
-// Formula Variables block: heading, explanatory sentence and bash fence.
-// Wrapper text that repeats only part of it is not a generated block.
+// stubVariablesOpening is the complete contiguous text the parser writes to
+// open a generated Formula Variables block: heading, explanatory sentence and
+// bash fence. It is only written, never matched; descriptionSpan records where
+// the generated body sits.
 const stubVariablesOpening = stubVariablesHeader + stubVariablesIntro + stubVariablesFenceOpen
 
 // stubPackRootVariable matches the pack_root entry of a stub's Formula
@@ -160,6 +161,7 @@ func renderExplicitPackRootSteps(steps []*Step) {
 			step.Description = substituteOutsideStubPaths(step.Description, step.DescriptionFileResolvedPath, func(value string) string {
 				return strings.ReplaceAll(value, packRootPlaceholder, root)
 			})
+			step.StubVariableSpans = nil
 		}
 		renderExplicitPackRootSteps(step.Children)
 		if step.Loop != nil {
@@ -187,6 +189,7 @@ func (p *Parser) renderPackRootStep(step *Step, formulaName string, warn func(st
 		step.Description = substituteOutsideStubPaths(step.Description, step.DescriptionFileResolvedPath, func(value string) string {
 			return strings.ReplaceAll(value, packRootPlaceholder, root)
 		})
+		step.StubVariableSpans = nil
 		return
 	}
 	isStub := step.DescriptionFileResolvedPath != ""
@@ -194,6 +197,7 @@ func (p *Parser) renderPackRootStep(step *Step, formulaName string, warn func(st
 	if !strings.Contains(step.Description, packRootPlaceholder) && !listRefs {
 		return
 	}
+	step.StubVariableSpans = nil
 	warned := map[string]bool{}
 	warnUnresolved := func(ref, reason string) {
 		if warned[ref] {
@@ -254,4 +258,79 @@ func appendResolvedPackAssets(description string, refs []string, resolve func(re
 		}
 	}
 	return b.String()
+}
+
+// descriptionSpan is a half-open byte range of a step description.
+type descriptionSpan struct {
+	start, end int
+}
+
+// spanMarkers returns a begin and an end marker that occur in none of texts.
+// They carry spans through substitution passes as inserted text, so a pass
+// that changes lengths cannot move a span off its bytes.
+func spanMarkers(texts ...string) (begin, end string) {
+	for n := 0; ; n++ {
+		begin = fmt.Sprintf("\x00gc-var-span-%d-begin\x00", n)
+		end = fmt.Sprintf("\x00gc-var-span-%d-end\x00", n)
+		clean := true
+		for _, text := range texts {
+			if strings.Contains(text, begin) || strings.Contains(text, end) {
+				clean = false
+				break
+			}
+		}
+		if clean {
+			return begin, end
+		}
+	}
+}
+
+// markSpans inserts begin and end around every valid span of text.
+func markSpans(text string, spans []descriptionSpan, begin, end string) string {
+	if len(spans) == 0 {
+		return text
+	}
+	var b strings.Builder
+	last := 0
+	for _, span := range spans {
+		if span.start < last || span.end < span.start || span.end > len(text) {
+			continue
+		}
+		b.WriteString(text[last:span.start])
+		b.WriteString(begin)
+		b.WriteString(text[span.start:span.end])
+		b.WriteString(end)
+		last = span.end
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+// extractSpans removes the markers markSpans inserted and returns the text
+// with the spans of the bytes they enclosed.
+func extractSpans(text, begin, end string) (string, []descriptionSpan) {
+	if !strings.Contains(text, begin) {
+		return text, nil
+	}
+	var b strings.Builder
+	var spans []descriptionSpan
+	rest := text
+	for {
+		open := strings.Index(rest, begin)
+		if open < 0 {
+			break
+		}
+		closeAt := strings.Index(rest[open+len(begin):], end)
+		if closeAt < 0 {
+			break
+		}
+		closeAt += open + len(begin)
+		b.WriteString(rest[:open])
+		start := b.Len()
+		b.WriteString(rest[open+len(begin) : closeAt])
+		spans = append(spans, descriptionSpan{start: start, end: b.Len()})
+		rest = rest[closeAt+len(end):]
+	}
+	b.WriteString(rest)
+	return b.String(), spans
 }

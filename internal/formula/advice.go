@@ -14,6 +14,7 @@ package formula
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -209,6 +210,7 @@ func cloneStep(s *Step) *Step {
 			clone.ExpandVars[k] = v
 		}
 	}
+	clone.StubVariableSpans = slices.Clone(s.StubVariableSpans)
 	if s.Gate != nil {
 		gateClone := *s.Gate
 		clone.Gate = &gateClone

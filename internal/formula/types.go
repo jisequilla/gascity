@@ -359,6 +359,13 @@ type Step struct {
 	// corrupted by the same substitution pass (gastownhall/gascity#4860).
 	DescriptionFileResolvedPath string `json:"-"` // Internal only, not serialized to JSON
 
+	// StubVariableSpans records where the generated Formula Variables bodies
+	// sit in Description, recorded when the parser builds the stub and carried
+	// through every substitution and {target.description} composition. A later
+	// expansion rebinds pack_root only inside these spans and never reads the
+	// description text to find a block.
+	StubVariableSpans []descriptionSpan `json:"-"` // Internal only, not serialized to JSON
+
 	// PackRoot is the absolute root (Dir of the formula layer) of the layer
 	// that supplied this step's own prompt text: the layer shipping the
 	// description_file that won layer resolution, or the layer holding the

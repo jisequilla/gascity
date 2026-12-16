@@ -942,7 +942,7 @@ func (p *Parser) resolveDescriptionFiles(steps []*Step, baseDir string, strict b
 				}
 			} else {
 				if len(data) > descriptionFileInlineMaxBytes {
-					step.Description = descriptionFileReferenceDescription(step.DescriptionFile, path, len(data), vars, data)
+					step.Description, step.StubVariableSpans = descriptionFileReferenceStub(step.DescriptionFile, path, len(data), vars, data)
 					// Record the resolved path out-of-band so a later
 					// substitution pass over Description (expansion
 					// templates, loop bodies) can recognize this stub and
@@ -951,6 +951,7 @@ func (p *Parser) resolveDescriptionFiles(steps []*Step, baseDir string, strict b
 					step.PackRootRefs = packRootAssetRefs(data)
 				} else {
 					step.Description = string(data)
+					step.StubVariableSpans = nil
 					step.DescriptionFileResolvedPath = ""
 				}
 				step.DescriptionFile = "" // consumed; don't serialize
@@ -1136,7 +1137,17 @@ func descriptionAssetRelPath(rawPath string) (string, bool) {
 // this generated text — a name missing from this block can never be filled
 // in even when a real runtime value for it exists (gastownhall/gascity#8311).
 func descriptionFileReferenceDescription(rawPath, resolvedPath string, size int, vars map[string]*VarDef, content []byte) string {
+	stub, _ := descriptionFileReferenceStub(rawPath, resolvedPath, size, vars, content)
+	return stub
+}
+
+// descriptionFileReferenceStub builds the stub of
+// descriptionFileReferenceDescription and also returns the byte span of its
+// generated variables body (the lines between the bash fence and its close),
+// the only region a later expansion may rebind.
+func descriptionFileReferenceStub(rawPath, resolvedPath string, size int, vars map[string]*VarDef, content []byte) (string, []descriptionSpan) {
 	var b strings.Builder
+	var spans []descriptionSpan
 	b.WriteString("# External Prompt Required\n\n")
 	b.WriteString("This bead still follows the normal runtime and lifecycle protocol from your startup prompt and current agent prompt, including claiming work, honoring result contracts, checking for follow-on work, and draining only when appropriate.\n\n")
 	b.WriteString("In addition to that protocol, this bead's task-specific instructions come from a formula `description_file` that is too large to inline safely into bead storage.\n\n")
@@ -1163,13 +1174,15 @@ func descriptionFileReferenceDescription(rawPath, resolvedPath string, size int,
 	slices.Sort(keys)
 	if len(keys) > 0 {
 		b.WriteString(stubVariablesOpening)
+		bodyStart := b.Len()
 		for _, name := range keys {
 			fmt.Fprintf(&b, "%s=\"{{%s}}\"\n", name, name)
 		}
+		spans = append(spans, descriptionSpan{start: bodyStart, end: b.Len()})
 		b.WriteString(stubVariablesFenceClose)
 	}
 
-	return b.String()
+	return b.String(), spans
 }
 
 func validateResolvedGraphV2DescriptionFiles(f *Formula) error {

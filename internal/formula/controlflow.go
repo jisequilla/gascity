@@ -230,18 +230,25 @@ func expandLoopIteration(step *Step, iteration int, iterVars map[string]string) 
 		// only the already-resolved path embedded in an oversized
 		// description_file stub (gastownhall/gascity#4860).
 		title := substituteLoopVars(bodyStep.Title, iterVars)
+		texts := []string{bodyStep.Description}
+		for _, value := range iterVars {
+			texts = append(texts, value)
+		}
+		begin, end := spanMarkers(texts...)
 		description := substituteDescriptionPreservingPath(
-			bodyStep.Description,
+			markSpans(bodyStep.Description, bodyStep.StubVariableSpans, begin, end),
 			bodyStep.DescriptionFileResolvedPath,
 			func(value string) string {
 				return substituteLoopVars(value, iterVars)
 			},
 		)
+		description, spans := extractSpans(description, begin, end)
 
 		clone := cloneStep(bodyStep)
 		clone.ID = iterID
 		clone.Title = title
 		clone.Description = description
+		clone.StubVariableSpans = spans
 		clone.Timeout = substituteLoopVars(bodyStep.Timeout, iterVars)
 		clone.SourceLocation = fmt.Sprintf("%s.iter%d", bodyStep.SourceLocation, iteration)
 

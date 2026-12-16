@@ -287,41 +287,36 @@ func substituteResolvedStubVars(value string, vars map[string]string) string {
 	return protected
 }
 
-// rebindStubPackRootVariable points the pack_root entry of every generated
-// Formula Variables block in a forwarded stub at the final expansion binding.
-// A block is recognized only by the generated opening in full (heading,
-// explanatory sentence and bash fence), so wrapper text that merely repeats
-// the heading or a fence stays byte-identical.
-// A block was resolved against the binding of the expansion that built the
+// rebindStubPackRootVariable points the pack_root entry of every recorded
+// generated Formula Variables body of a forwarded stub at the final expansion
+// binding and returns the description with its spans.
+// A body was resolved against the binding of the expansion that built the
 // stub, which an inner expand_vars may override, and a wrapper that repeats
-// {target.description} carries one block per copy. Only the assignment inside
-// each block's bash fence changes; wrapper text before, between and after the
-// blocks is left untouched.
-func rebindStubPackRootVariable(stub string, vars map[string]string) string {
+// {target.description} carries one body per copy. Only the bytes inside the
+// recorded spans change; the description text is never read to find a block,
+// so wrapper text before, between and after the bodies stays byte-identical
+// whatever it contains.
+func rebindStubPackRootVariable(stub string, spans []descriptionSpan, vars map[string]string) (string, []descriptionSpan) {
 	root, ok := vars[packRootVarName]
-	if !ok {
-		return stub
+	if !ok || len(spans) == 0 {
+		return stub, spans
 	}
 	assignment := packRootVarName + `="` + root + `"`
 	var out strings.Builder
-	rest := stub
-	for {
-		openAt := strings.Index(rest, stubVariablesOpening)
-		if openAt < 0 {
-			break
+	rebound := make([]descriptionSpan, 0, len(spans))
+	last := 0
+	for _, span := range spans {
+		if span.start < last || span.end < span.start || span.end > len(stub) {
+			continue
 		}
-		start := openAt + len(stubVariablesOpening)
-		end := strings.Index(rest[start:], stubVariablesFenceClose)
-		if end < 0 {
-			break
-		}
-		end += start
-		out.WriteString(rest[:start])
-		out.WriteString(stubPackRootVariable.ReplaceAllLiteralString(rest[start:end], assignment))
-		rest = rest[end:]
+		out.WriteString(stub[last:span.start])
+		start := out.Len()
+		out.WriteString(stubPackRootVariable.ReplaceAllLiteralString(stub[span.start:span.end], assignment))
+		rebound = append(rebound, descriptionSpan{start: start, end: out.Len()})
+		last = span.end
 	}
-	out.WriteString(rest)
-	return out.String()
+	out.WriteString(stub[last:])
+	return out.String(), rebound
 }
 
 // substituteSingleBraceVars substitutes {name} placeholders and leaves every
@@ -366,27 +361,36 @@ func forwardTargetPackRoot(expanded, tmpl, target *Step) {
 }
 
 // substituteExpandedDescription expands all non-path portions of a template
-// description and carries the protected path through target-description
-// composition so a later expansion can protect it again.
-func substituteExpandedDescription(tmpl, target *Step, vars map[string]string) (string, string) {
+// description and carries the protected path and the recorded generated
+// variables spans through target-description composition so a later expansion
+// can protect and rebind them again.
+func substituteExpandedDescription(tmpl, target *Step, vars map[string]string) (string, string, []descriptionSpan) {
 	const targetPathToken = "\x00gc-target-description-file-resolved-path\x00"
 	carriesResolvedTargetDescription := target.DescriptionFileResolvedPath != "" &&
 		strings.Contains(tmpl.Description, "{target.description}")
 
+	targetDescription, targetSpans := target.Description, target.StubVariableSpans
+	if carriesResolvedTargetDescription {
+		targetDescription, targetSpans = rebindStubPackRootVariable(targetDescription, targetSpans, vars)
+	}
+	texts := []string{tmpl.Description, targetDescription}
+	for _, value := range vars {
+		texts = append(texts, value)
+	}
+	begin, end := spanMarkers(texts...)
+
 	targetForSubstitution := *target
+	targetForSubstitution.Description = markSpans(targetDescription, targetSpans, begin, end)
 	if target.DescriptionFileResolvedPath != "" {
 		targetForSubstitution.Description = strings.ReplaceAll(
-			target.Description,
+			targetForSubstitution.Description,
 			target.DescriptionFileResolvedPath,
 			targetPathToken,
 		)
-		if carriesResolvedTargetDescription {
-			targetForSubstitution.Description = rebindStubPackRootVariable(targetForSubstitution.Description, vars)
-		}
 	}
 
 	description := substituteDescriptionPreservingPath(
-		tmpl.Description,
+		markSpans(tmpl.Description, tmpl.StubVariableSpans, begin, end),
 		tmpl.DescriptionFileResolvedPath,
 		func(value string) string {
 			value = substituteTargetPlaceholders(value, &targetForSubstitution)
@@ -399,12 +403,13 @@ func substituteExpandedDescription(tmpl, target *Step, vars map[string]string) (
 		},
 	)
 	description = strings.ReplaceAll(description, targetPathToken, target.DescriptionFileResolvedPath)
+	description, spans := extractSpans(description, begin, end)
 
 	resolvedPath := tmpl.DescriptionFileResolvedPath
 	if resolvedPath == "" && carriesResolvedTargetDescription {
 		resolvedPath = target.DescriptionFileResolvedPath
 	}
-	return description, resolvedPath
+	return description, resolvedPath, spans
 }
 
 // expandStep expands a target step using the given template.
@@ -424,7 +429,7 @@ func expandStep(target *Step, template []*Step, depth int, vars map[string]strin
 		expanded := cloneStep(tmpl)
 		expanded.ID = substituteVars(substituteTargetPlaceholders(tmpl.ID, target), vars)
 		expanded.Title = substituteVars(substituteTargetPlaceholders(tmpl.Title, target), vars)
-		expanded.Description, expanded.DescriptionFileResolvedPath = substituteExpandedDescription(tmpl, target, vars)
+		expanded.Description, expanded.DescriptionFileResolvedPath, expanded.StubVariableSpans = substituteExpandedDescription(tmpl, target, vars)
 		forwardTargetPackRoot(expanded, tmpl, target)
 		if value, ok := vars[packRootVarName]; ok {
 			expanded.ExplicitPackRoot = &value
