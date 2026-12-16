@@ -1164,11 +1164,11 @@ func descriptionFileReferenceDescription(rawPath, resolvedPath string, size int,
 	if len(keys) > 0 {
 		b.WriteString(stubVariablesHeader)
 		b.WriteString("Use these resolved formula values when interpreting `{{...}}` placeholders in the prompt file:\n\n")
-		b.WriteString("```bash\n")
+		b.WriteString(stubVariablesFenceOpen)
 		for _, name := range keys {
 			fmt.Fprintf(&b, "%s=\"{{%s}}\"\n", name, name)
 		}
-		b.WriteString("```\n")
+		b.WriteString(stubVariablesFenceClose)
 	}
 
 	return b.String()

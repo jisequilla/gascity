@@ -25,6 +25,13 @@ var packRootReference = regexp.MustCompile("\\{\\{pack_root\\}\\}(?:/assets/([^\
 // stub generates (see descriptionFileReferenceDescription).
 const stubVariablesHeader = "\n## Formula Variables\n\n"
 
+// stubVariablesFenceOpen and stubVariablesFenceClose delimit the bash fence
+// holding the generated assignments in a stub's Formula Variables block.
+const (
+	stubVariablesFenceOpen  = "```bash\n"
+	stubVariablesFenceClose = "```\n"
+)
+
 // stubPackRootVariable matches the pack_root entry of a stub's Formula
 // Variables block.
 var stubPackRootVariable = regexp.MustCompile(`(?m)^pack_root=".*"$`)

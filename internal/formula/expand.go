@@ -290,7 +290,8 @@ func substituteResolvedStubVars(value string, vars map[string]string) string {
 // rebindStubPackRootVariable points the pack_root entry of a forwarded stub's
 // generated Formula Variables block at the final expansion binding. The block
 // was resolved against the binding of the expansion that built the stub, which
-// an inner expand_vars may override. Text before the block is left untouched.
+// an inner expand_vars may override. Only the assignment inside the block's
+// bash fence changes; text before and after it is left untouched.
 func rebindStubPackRootVariable(stub string, vars map[string]string) string {
 	root, ok := vars[packRootVarName]
 	if !ok {
@@ -300,7 +301,18 @@ func rebindStubPackRootVariable(stub string, vars map[string]string) string {
 	if !found {
 		return stub
 	}
-	return head + stubVariablesHeader + stubPackRootVariable.ReplaceAllLiteralString(block, packRootVarName+`="`+root+`"`)
+	open := strings.Index(block, stubVariablesFenceOpen)
+	if open < 0 {
+		return stub
+	}
+	start := open + len(stubVariablesFenceOpen)
+	end := strings.Index(block[start:], stubVariablesFenceClose)
+	if end < 0 {
+		return stub
+	}
+	end += start
+	rebound := stubPackRootVariable.ReplaceAllLiteralString(block[start:end], packRootVarName+`="`+root+`"`)
+	return head + stubVariablesHeader + block[:start] + rebound + block[end:]
 }
 
 // substituteSingleBraceVars substitutes {name} placeholders and leaves every
