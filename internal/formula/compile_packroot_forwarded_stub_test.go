@@ -3,6 +3,8 @@ package formula
 import (
 	"context"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -262,5 +264,83 @@ func TestCompilePackRoot_TwiceForwardedStubRebindsEveryCopyAroundLiteralLine(t *
 	}
 	if got := strings.Count(step.Description, "\npack_root=\"/example\"\n"); got != 1 {
 		t.Errorf("literal pack_root line appears %d times, want 1:\n%s", got, step.Description)
+	}
+}
+
+const (
+	generatedIntroLiteral = "Use these resolved formula values when interpreting `{{...}}` placeholders in the prompt file:\n\n"
+	literalExampleBlock   = "\n## Formula Variables\n\n```bash\npack_root=\"/example\"\n```\n"
+)
+
+var packRootAssignmentLine = regexp.MustCompile(`(?m)^pack_root="([^"]*)"\r?$`)
+
+func packRootAssignments(description string) []string {
+	var roots []string
+	for _, m := range packRootAssignmentLine.FindAllStringSubmatch(description, -1) {
+		roots = append(roots, m[1])
+	}
+	return roots
+}
+
+func assertPackRootAssignments(t *testing.T, step RecipeStep, want ...string) {
+	t.Helper()
+	if got := packRootAssignments(step.Description); !slices.Equal(got, want) {
+		t.Errorf("pack_root assignments = %q, want %q:\n%s", got, want, step.Description)
+	}
+}
+
+func TestCompilePackRoot_TwiceForwardedStubKeepsLiteralVariablesExampleAfterBlock(t *testing.T) {
+	step := compileTwiceForwardedStub(t, "{target.description}"+literalExampleBlock)
+	assertPackRootAssignments(t, step, "/w", "/example")
+	if !strings.HasSuffix(step.Description, literalExampleBlock) {
+		t.Errorf("literal Formula Variables example changed:\n%s", step.Description)
+	}
+}
+
+func TestCompilePackRoot_TwiceForwardedStubKeepsLiteralVariablesExampleBetweenCopies(t *testing.T) {
+	step := compileTwiceForwardedStub(t, "{target.description}"+literalExampleBlock+"{target.description}")
+	assertPackRootAssignments(t, step, "/w", "/example", "/w")
+	if !strings.Contains(step.Description, literalExampleBlock) {
+		t.Errorf("literal Formula Variables example changed:\n%s", step.Description)
+	}
+}
+
+func TestCompilePackRoot_TwiceForwardedStubKeepsLiteralVariablesExampleBeforeBlock(t *testing.T) {
+	step := compileTwiceForwardedStub(t, strings.TrimPrefix(literalExampleBlock, "\n")+"{target.description}")
+	assertPackRootAssignments(t, step, "/example", "/w")
+	if !strings.HasPrefix(step.Description, "## Formula Variables\n\n```bash\npack_root=\"/example\"\n```\n") {
+		t.Errorf("literal Formula Variables example changed:\n%.200s", step.Description)
+	}
+}
+
+func TestCompilePackRoot_TwiceForwardedStubKeepsLookalikeVariablesBlocks(t *testing.T) {
+	cases := []struct {
+		name    string
+		example string
+	}{
+		{"real sentence with a sh fence", "\n## Formula Variables\n\n" + generatedIntroLiteral + "```sh\npack_root=\"/example\"\n```\n"},
+		{"real sentence without a fence", "\n## Formula Variables\n\n" + generatedIntroLiteral + "pack_root=\"/example\"\n"},
+		{"changed sentence", "\n## Formula Variables\n\nValues in effect:\n\n```bash\npack_root=\"/example\"\n```\n"},
+		{"heading with trailing text", "\n## Formula Variables (example)\n\n```bash\npack_root=\"/example\"\n```\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			step := compileTwiceForwardedStub(t, "{target.description}"+tc.example)
+			assertPackRootAssignments(t, step, "/w", "/example")
+			if !strings.HasSuffix(step.Description, tc.example) {
+				t.Errorf("lookalike block changed:\n%s", step.Description)
+			}
+		})
+	}
+}
+
+func TestCompilePackRoot_TwiceForwardedStubKeepsCRLFVariablesExampleAndRebindsRealBlock(t *testing.T) {
+	const crlfExample = "## Formula Variables\\r\\n\\r\\n```bash\\r\\npack_root=\\\"/example\\\"\\r\\n```\\r\\n"
+	step := compileTwiceForwardedStub(t, crlfExample+"{target.description}")
+	if got := packRootAssignments(step.Description); !slices.Equal(got, []string{"/example", "/w"}) {
+		t.Errorf("pack_root assignments = %q, want [/example /w]:\n%q", got, step.Description)
+	}
+	if !strings.HasPrefix(step.Description, "## Formula Variables\r\n\r\n```bash\r\npack_root=\"/example\"\r\n```\r\n") {
+		t.Errorf("CRLF example changed:\n%q", step.Description)
 	}
 }
