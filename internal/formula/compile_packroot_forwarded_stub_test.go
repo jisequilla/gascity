@@ -14,10 +14,17 @@ import (
 // step that expands outer.
 func compileForwardedStub(t *testing.T, rawPath, outerHeader, outerExtra, wfVars string) (RecipeStep, string) {
 	t.Helper()
+	return compileForwardedAsset(t, rawPath, paddedPrompt("run {{pack_root}}/bin/tool\n", descriptionFileInlineMaxBytes+1), nestedWrapperFormula, outerHeader, outerExtra, wfVars)
+}
+
+// compileForwardedAsset is compileForwardedStub with the asset content and the
+// wrapper formula supplied by the caller.
+func compileForwardedAsset(t *testing.T, rawPath, assetContent, wrapper, outerHeader, outerExtra, wfVars string) (RecipeStep, string) {
+	t.Helper()
 	packDir := t.TempDir()
 	formulasDir := filepath.Join(packDir, "formulas")
 	promptFile := filepath.Join(packDir, "assets", filepath.FromSlash(strings.TrimPrefix(rawPath, "../assets/")))
-	writePackRootFile(t, promptFile, paddedPrompt("run {{pack_root}}/bin/tool\n", descriptionFileInlineMaxBytes+1))
+	writePackRootFile(t, promptFile, assetContent)
 	writePackRootFile(t, filepath.Join(formulasDir, "outer.toml"), `
 formula = "outer"
 type = "expansion"
@@ -29,7 +36,7 @@ title = "Run"
 expand = "wrapper"
 description_file = "`+rawPath+`"
 `+outerExtra)
-	writePackRootFile(t, filepath.Join(formulasDir, "wrapper.toml"), nestedWrapperFormula)
+	writePackRootFile(t, filepath.Join(formulasDir, "wrapper.toml"), wrapper)
 	writePackRootFile(t, filepath.Join(formulasDir, "wf.toml"), `
 formula = "wf"
 version = 1
@@ -95,5 +102,50 @@ pack_root = "/inner"
 	wantOriginal := "- Original formula description_file: `" + rawPath + "`"
 	if !strings.Contains(step.Description, wantOriginal) {
 		t.Errorf("stub lacks %s:\n%s", wantOriginal, step.Description)
+	}
+}
+
+const literalLineWrapperFormula = `
+formula = "wrapper"
+type = "expansion"
+version = 1
+
+[[template]]
+id = "{target}.wrap"
+title = "Wrap"
+description = """
+pack_root="/example"
+{target.description}"""
+`
+
+func TestCompilePackRoot_ForwardedStubRebindsOnlyGeneratedVariable(t *testing.T) {
+	step, _ := compileForwardedAsset(t, "../assets/forwarded.md",
+		paddedPrompt("run {{pack_root}}/bin/tool\n", descriptionFileInlineMaxBytes+1),
+		literalLineWrapperFormula, "", `[template.expand_vars]
+pack_root = "/inner"
+`, chosenVars)
+	assertStubPackRootVariable(t, step, "/inner", "/chosen")
+	if !strings.HasPrefix(step.Description, "pack_root=\"/example\"\n") {
+		t.Errorf("wrapper's literal pack_root line changed:\n%.200s", step.Description)
+	}
+	if got := strings.Count(step.Description, "pack_root=\"/inner\""); got != 1 {
+		t.Errorf("pack_root=\"/inner\" appears %d times, want 1:\n%s", got, step.Description)
+	}
+}
+
+func TestCompilePackRoot_ForwardedPlainAssetKeepsWrapperLiteralLine(t *testing.T) {
+	step, _ := compileForwardedAsset(t, "../assets/plain.md",
+		strings.Repeat("p", descriptionFileInlineMaxBytes+1),
+		literalLineWrapperFormula, "", `[template.expand_vars]
+pack_root = "/inner"
+`, chosenVars)
+	if !strings.Contains(step.Description, "# External Prompt Required") {
+		t.Fatalf("step is not a description_file stub:\n%.300s", step.Description)
+	}
+	if !strings.HasPrefix(step.Description, "pack_root=\"/example\"\n") {
+		t.Errorf("wrapper's literal pack_root line changed:\n%.200s", step.Description)
+	}
+	if strings.Contains(step.Description, "/inner") || strings.Contains(step.Description, "/chosen") {
+		t.Errorf("a pack_root line was generated for an asset with no variables:\n%s", step.Description)
 	}
 }
