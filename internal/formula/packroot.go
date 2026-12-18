@@ -14,12 +14,18 @@ const (
 	packRootAssetsListHeader = "## Resolved pack assets"
 )
 
+// packRootRelPattern matches the <rel> of a {{pack_root}}/assets/<rel>
+// reference. A single-brace {var} token belongs to <rel>, so a loop variable
+// survives until iteration substitution; a double brace never does, so <rel>
+// ends before the next {{placeholder}}.
+const packRootRelPattern = "(?:[^\\s\"'`)\\]}<>{]|\\{[^{}\\s\"'`]+\\})+"
+
 // packRootAssetRef matches {{pack_root}}/assets/<rel> and captures <rel>.
-var packRootAssetRef = regexp.MustCompile("\\{\\{pack_root\\}\\}/assets/([^\\s\"'`)\\]}<>]+)")
+var packRootAssetRef = regexp.MustCompile("\\{\\{pack_root\\}\\}/assets/(" + packRootRelPattern + ")")
 
 // packRootReference matches a {{pack_root}} placeholder and, when it is
 // followed by /assets/<rel>, captures <rel>.
-var packRootReference = regexp.MustCompile("\\{\\{pack_root\\}\\}(?:/assets/([^\\s\"'`)\\]}<>]+))?")
+var packRootReference = regexp.MustCompile("\\{\\{pack_root\\}\\}(?:/assets/(" + packRootRelPattern + "))?")
 
 // stubVariablesHeader opens the Formula Variables block a description_file
 // stub generates (see descriptionFileReferenceDescription).
