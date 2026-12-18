@@ -343,6 +343,23 @@ func substituteSingleBraceVars(value spanText, vars map[string]string) spanText 
 	return protected
 }
 
+// substituteExpansionRefs returns refs with the target and expansion
+// placeholders applied, so a recorded {{pack_root}} asset reference names the
+// file the expanded step resolves in either delivery. A reference that still
+// holds an unknown {name} stays in place for a later loop to fill.
+func substituteExpansionRefs(refs []string, target *Step, vars map[string]string) []string {
+	if len(refs) == 0 {
+		return refs
+	}
+	out := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		if sub := substituteVars(substituteTargetPlaceholders(ref, target), vars); !slices.Contains(out, sub) {
+			out = append(out, sub)
+		}
+	}
+	return out
+}
+
 // forwardTargetPackRoot makes an expanded step that forwards the target's
 // prompt through {target.description} resolve {{pack_root}} against the
 // target's pack. A template that mixes its own text with the forwarded prompt
@@ -424,6 +441,7 @@ func expandStep(target *Step, template []*Step, depth int, vars map[string]strin
 		expanded.Title = substituteVars(substituteTargetPlaceholders(tmpl.Title, target), vars)
 		expanded.Description, expanded.DescriptionFileResolvedPath, expanded.StubVariableSpans = substituteExpandedDescription(tmpl, target, vars)
 		forwardTargetPackRoot(expanded, tmpl, target)
+		expanded.PackRootRefs = substituteExpansionRefs(expanded.PackRootRefs, target, vars)
 		if value, ok := vars[packRootVarName]; ok {
 			expanded.ExplicitPackRoot = &value
 		}

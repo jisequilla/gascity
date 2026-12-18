@@ -60,6 +60,7 @@ go_test(
         "graphv2_validation_test.go",
         "packroot_compile_test.go",
         "packroot_refs_delimiters_test.go",
+        "packroot_refs_expansion_test.go",
         "packroot_stamp_test.go",
         "packroot_test.go",
         "parser_test.go",
