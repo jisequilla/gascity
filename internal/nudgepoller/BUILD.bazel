@@ -2,7 +2,10 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "nudgepoller",
-    srcs = ["poller.go"],
+    srcs = [
+        "detach.go",
+        "poller.go",
+    ],
     importpath = "github.com/gastownhall/gascity/internal/nudgepoller",
     visibility = ["//:__subpackages__"],
     deps = [
@@ -15,11 +18,15 @@ go_test(
     name = "nudgepoller_test",
     srcs = [
         "child_env_test.go",
+        "detach_test.go",
         "poller_test.go",
         "testenv_import_test.go",
     ],
     embed = [":nudgepoller"],
-    deps = ["//internal/testenv"],
+    deps = [
+        "//internal/testenv",
+        "//internal/testutil",
+    ],
 )
 
 # --- bazel_repo_srcs (managed by tools/bazel/repo_tree.py) ---

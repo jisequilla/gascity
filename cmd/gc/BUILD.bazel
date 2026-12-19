@@ -1545,6 +1545,7 @@ go_test(
         "cmd_nudge_deferred_submit_test.go",
         "cmd_nudge_delivery_key_test.go",
         "cmd_nudge_poll_due_work_gate_test.go",
+        "cmd_nudge_poller_reap_test.go",
         "cmd_nudge_runtime_test.go",
         "cmd_nudge_test.go",
         "cmd_order_history_bounds_test.go",
