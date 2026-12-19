@@ -12,8 +12,9 @@ func StartDetached(cmd *exec.Cmd, recordPID func(pid int) error) error {
 	}
 	if err := recordPID(cmd.Process.Pid); err != nil {
 		_ = cmd.Process.Kill()
-		_ = cmd.Process.Release()
+		_ = cmd.Wait()
 		return err
 	}
-	return cmd.Process.Release()
+	go func() { _ = cmd.Wait() }()
+	return nil
 }

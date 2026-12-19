@@ -3510,15 +3510,9 @@ func ensureNudgePoller(cityPath, agentName, sessionName string) error {
 			return fmt.Errorf("refusing to start nudge poller with Go test binary %q", exe)
 		}
 		cmd := newNudgePollerCommand(exe, processEnvSnapshotExcludingNativeDoltOpen(), cityPath, sessionName, agentName)
-		if err := cmd.Start(); err != nil {
-			return err
-		}
-		if err := writeNudgePollerPID(pidPath, cmd.Process.Pid); err != nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Process.Release()
-			return err
-		}
-		return cmd.Process.Release()
+		return nudgepoller.StartDetached(cmd, func(pid int) error {
+			return writeNudgePollerPID(pidPath, pid)
+		})
 	})
 }
 
@@ -3528,8 +3522,6 @@ func ensureNudgePoller(cityPath, agentName, sessionName string) error {
 func newNudgePollerCommand(exe string, environ []string, cityPath, sessionName, agentName string) *exec.Cmd {
 	cmd := exec.Command(exe, nudgepoller.CommandArgs(cityPath, sessionName, agentName)...)
 	cmd.Env = nudgepoller.ChildEnv(environ)
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
 	processgroup.StartCommandInNewGroup(cmd)
 	disableProductMetricsForChild(cmd)
 	return cmd
