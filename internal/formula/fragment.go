@@ -16,6 +16,9 @@ type FragmentRecipe struct {
 	Vars    map[string]*VarDef
 	Entries []string
 	Sinks   []string
+	// Warnings lists non-fatal compile problems, such as an unresolved
+	// {{pack_root}} reference.
+	Warnings []string
 }
 
 // CompileExpansionFragment compiles an expansion formula into a rootless graph
@@ -110,6 +113,8 @@ func CompileExpansionFragment(_ context.Context, name string, searchPaths []stri
 	}
 	resolved.Steps = filteredSteps
 
+	warnings := parser.renderPackRootWarned(resolved.Steps, resolved.Formula, expansionVars)
+
 	if err := addFormulaCompilerConstraints(resolved, composedRequirements); err != nil {
 		return nil, err
 	}
@@ -153,11 +158,13 @@ func CompileExpansionFragment(_ context.Context, name string, searchPaths []stri
 		ApplyFragmentGraphControls(resolved)
 	}
 
+	_, resolved.packRootExplicit = expansionVars[packRootVarName]
 	recipe, err := toRecipeWithGraph(resolved, graphWorkflow)
 	if err != nil {
 		return nil, fmt.Errorf("flattening expansion %q: %w", name, err)
 	}
 	fragment := stripFragmentRecipe(recipe)
+	fragment.Warnings = warnings
 	fragment.Entries = fragmentEntryStepIDs(fragment)
 	fragment.Sinks = fragmentSinkStepIDs(fragment)
 	return fragment, nil

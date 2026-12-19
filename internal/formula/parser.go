@@ -929,22 +929,29 @@ func (p *Parser) resolveDescriptionFiles(steps []*Step, baseDir string, strict b
 		if step == nil {
 			continue
 		}
+		step.PackRoot = filepath.Dir(absoluteLayer(baseDir))
+		step.PackRootRefs, step.PackRootTail = nil, nil
 		if step.DescriptionFile != "" {
-			data, path, err := p.readDescriptionFile(step.DescriptionFile, baseDir)
+			data, path, layerRoot, err := p.readDescriptionFile(step.DescriptionFile, baseDir)
+			if layerRoot != "" {
+				step.PackRoot = layerRoot
+			}
 			if err != nil {
 				if strict {
 					return fmt.Errorf("%s: %w", step.DescriptionFile, err)
 				}
 			} else {
 				if len(data) > descriptionFileInlineMaxBytes {
-					step.Description = descriptionFileReferenceDescription(step.DescriptionFile, path, len(data), vars, data)
+					step.Description, step.StubVariableSpans = descriptionFileReferenceStub(step.DescriptionFile, path, len(data), vars, data)
 					// Record the resolved path out-of-band so a later
 					// substitution pass over Description (expansion
 					// templates, loop bodies) can recognize this stub and
 					// leave its embedded path untouched (gastownhall/gascity#4860).
 					step.DescriptionFileResolvedPath = path
+					step.PackRootRefs, step.PackRootTail = scanPackRootRefs(data)
 				} else {
 					step.Description = string(data)
+					step.StubVariableSpans = nil
 					step.DescriptionFileResolvedPath = ""
 				}
 				step.DescriptionFile = "" // consumed; don't serialize
@@ -962,10 +969,13 @@ func (p *Parser) resolveDescriptionFiles(steps []*Step, baseDir string, strict b
 	return nil
 }
 
-func (p *Parser) readDescriptionFile(rawPath, baseDir string) ([]byte, string, error) {
-	if winner, ok := p.winningAssetPath(rawPath); ok {
+// readDescriptionFile reads a description_file and reports the root of the
+// layer that supplied it: the winning layer for the documented ../assets/ form,
+// the formula's own layer root otherwise.
+func (p *Parser) readDescriptionFile(rawPath, baseDir string) ([]byte, string, string, error) {
+	if layerRoot, winner, ok := p.winningAssetLayer(rawPath); ok {
 		data, err := p.source.ReadFile(winner)
-		return data, winner, err
+		return data, winner, layerRoot, err
 	}
 
 	path := rawPath
@@ -973,7 +983,7 @@ func (p *Parser) readDescriptionFile(rawPath, baseDir string) ([]byte, string, e
 		path = filepath.Join(baseDir, path)
 	}
 	data, err := p.source.ReadFile(path)
-	return data, path, err
+	return data, path, filepath.Dir(baseDir), err
 }
 
 // winningAssetPath resolves a documented "../assets/<rel>" reference to the
@@ -982,21 +992,37 @@ func (p *Parser) readDescriptionFile(rawPath, baseDir string) ([]byte, string, e
 // shadowing rule description_file assets use. Returns ("", false) when rawPath
 // is not in the ../assets/ form or no layer ships the asset.
 func (p *Parser) winningAssetPath(rawPath string) (string, bool) {
+	_, winner, ok := p.winningAssetLayer(rawPath)
+	return winner, ok
+}
+
+// absoluteLayer returns layer as a clean absolute path so roots derived from it
+// are absolute and a trailing separator does not shift Dir.
+func absoluteLayer(layer string) string {
+	if abs, err := filepath.Abs(layer); err == nil {
+		return abs
+	}
+	return filepath.Clean(layer)
+}
+
+// winningAssetLayer is winningAssetPath that also returns the root of the
+// winning layer (Dir of the layer directory, whatever the directory is named).
+func (p *Parser) winningAssetLayer(rawPath string) (layerRoot, path string, ok bool) {
 	assetRel, ok := descriptionAssetRelPath(rawPath)
 	if !ok {
-		return "", false
+		return "", "", false
 	}
-	var winner string
 	for _, layer := range p.searchPaths {
-		candidate := filepath.Join(filepath.Dir(layer), "assets", filepath.FromSlash(assetRel))
+		root := filepath.Dir(absoluteLayer(layer))
+		candidate := filepath.Join(root, "assets", filepath.FromSlash(assetRel))
 		if p.source.Stat(candidate) {
-			winner = candidate
+			layerRoot, path = root, candidate
 		}
 	}
-	if winner == "" {
-		return "", false
+	if path == "" {
+		return "", "", false
 	}
-	return winner, true
+	return layerRoot, path, true
 }
 
 // resolveCheckPaths walks steps (and their children and loop bodies) and
@@ -1111,7 +1137,17 @@ func descriptionAssetRelPath(rawPath string) (string, bool) {
 // this generated text — a name missing from this block can never be filled
 // in even when a real runtime value for it exists (gastownhall/gascity#8311).
 func descriptionFileReferenceDescription(rawPath, resolvedPath string, size int, vars map[string]*VarDef, content []byte) string {
+	stub, _ := descriptionFileReferenceStub(rawPath, resolvedPath, size, vars, content)
+	return stub
+}
+
+// descriptionFileReferenceStub builds the stub of
+// descriptionFileReferenceDescription and also returns the byte span of its
+// generated variables body (the lines between the bash fence and its close),
+// the only region a later expansion may rebind.
+func descriptionFileReferenceStub(rawPath, resolvedPath string, size int, vars map[string]*VarDef, content []byte) (string, []descriptionSpan) {
 	var b strings.Builder
+	var spans []descriptionSpan
 	b.WriteString("# External Prompt Required\n\n")
 	b.WriteString("This bead still follows the normal runtime and lifecycle protocol from your startup prompt and current agent prompt, including claiming work, honoring result contracts, checking for follow-on work, and draining only when appropriate.\n\n")
 	b.WriteString("In addition to that protocol, this bead's task-specific instructions come from a formula `description_file` that is too large to inline safely into bead storage.\n\n")
@@ -1137,16 +1173,16 @@ func descriptionFileReferenceDescription(rawPath, resolvedPath string, size int,
 	}
 	slices.Sort(keys)
 	if len(keys) > 0 {
-		b.WriteString("\n## Formula Variables\n\n")
-		b.WriteString("Use these resolved formula values when interpreting `{{...}}` placeholders in the prompt file:\n\n")
-		b.WriteString("```bash\n")
+		b.WriteString(stubVariablesOpening)
+		bodyStart := b.Len()
 		for _, name := range keys {
 			fmt.Fprintf(&b, "%s=\"{{%s}}\"\n", name, name)
 		}
-		b.WriteString("```\n")
+		spans = append(spans, descriptionSpan{start: bodyStart, end: b.Len()})
+		b.WriteString(stubVariablesFenceClose)
 	}
 
-	return b.String()
+	return b.String(), spans
 }
 
 func validateResolvedGraphV2DescriptionFiles(f *Formula) error {
@@ -1180,7 +1216,7 @@ func rejectUnresolvedDescriptionFiles(steps []*Step, prefix string) error {
 	return nil
 }
 
-// SetSourceInfo populates the SourceFormula and SourcePath fields on each
+// SetSourceInfo populates the SourceFormula and SourceLocation fields on each
 // step in the formula, recording the originating formula name and step path.
 func SetSourceInfo(formula *Formula) {
 	setSourceInfoRecursive(formula.Steps, formula.Formula, "steps")

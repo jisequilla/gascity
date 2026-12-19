@@ -48,6 +48,9 @@ func CompileWithoutRuntimeVarValidation(_ context.Context, name string, searchPa
 	return compileFormula(name, searchPaths, vars, false)
 }
 
+// packRootVarName is the formula variable that overrides pack-root rendering.
+const packRootVarName = "pack_root"
+
 const explicitGraphRequirementError = `requires: formulas that use graph-only constructs must declare [requires] formula_compiler = ">=2.0.0" or the deprecated contract = "graph.v2" explicitly`
 
 func compileFormula(name string, searchPaths []string, vars map[string]string, validateRuntimeVars bool) (*Recipe, error) {
@@ -151,6 +154,8 @@ func compileFormula(name string, searchPaths []string, vars map[string]string, v
 		resolved.Steps = filteredSteps
 	}
 
+	warnings := parser.renderPackRootWarned(resolved.Steps, resolved.Formula, compileVars)
+
 	if err := addFormulaCompilerConstraints(resolved, composedRequirements); err != nil {
 		return nil, err
 	}
@@ -201,7 +206,13 @@ func compileFormula(name string, searchPaths []string, vars map[string]string, v
 	}
 
 	// Stage 13: Flatten to Recipe
-	return toRecipeWithGraph(resolved, graphWorkflow)
+	_, resolved.packRootExplicit = compileVars[packRootVarName]
+	recipe, err := toRecipeWithGraph(resolved, graphWorkflow)
+	if err != nil {
+		return nil, err
+	}
+	recipe.Warnings = warnings
+	return recipe, nil
 }
 
 func loadResolvedAspectFormula(parser *Parser, name string, collectRequirements formulaRequirementCollector) (*Formula, error) {
@@ -364,7 +375,7 @@ func toRecipeWithGraph(f *Formula, graphWorkflow bool) (*Recipe, error) {
 
 	// Flatten step tree
 	idMapping := make(map[string]string) // step.ID -> namespaced ID
-	flattenSteps(f.Steps, f.Formula, idMapping, &r.Steps, &r.Deps, graphWorkflow)
+	flattenSteps(f.Steps, f.Formula, idMapping, &r.Steps, &r.Deps, graphWorkflow, !f.packRootExplicit)
 
 	// Collect dependency edges from depends_on/needs/waits_for
 	collectRecipeDeps(f.Steps, idMapping, &r.Deps)
@@ -456,7 +467,7 @@ func orderGraphRecipeSteps(rootID string, steps []RecipeStep, deps []RecipeDep) 
 
 // flattenSteps recursively converts formula Steps into RecipeSteps,
 // generating namespaced IDs and parent-child dependency edges where applicable.
-func flattenSteps(steps []*Step, parentID string, idMapping map[string]string, out *[]RecipeStep, deps *[]RecipeDep, graphWorkflow bool) {
+func flattenSteps(steps []*Step, parentID string, idMapping map[string]string, out *[]RecipeStep, deps *[]RecipeDep, graphWorkflow bool, stampPackRoot bool) {
 	for _, step := range steps {
 		issueID := parentID + "." + step.ID
 		idMapping[step.ID] = issueID
@@ -480,6 +491,14 @@ func flattenSteps(steps []*Step, parentID string, idMapping map[string]string, o
 					metadata[beadmeta.SpecForRefMetadataKey] = mapped
 				}
 			}
+		}
+
+		if stampPackRoot && step.PackRoot != "" && step.ExplicitPackRoot == nil {
+			metadata = maps.Clone(metadata)
+			if metadata == nil {
+				metadata = make(map[string]string, 1)
+			}
+			metadata[beadmeta.PackRootMetadataKey] = step.PackRoot
 		}
 
 		rs := RecipeStep{
@@ -557,7 +576,7 @@ func flattenSteps(steps []*Step, parentID string, idMapping map[string]string, o
 
 		// Recurse into children
 		if len(step.Children) > 0 {
-			flattenSteps(step.Children, issueID, idMapping, out, deps, graphWorkflow)
+			flattenSteps(step.Children, issueID, idMapping, out, deps, graphWorkflow, stampPackRoot)
 		}
 	}
 }

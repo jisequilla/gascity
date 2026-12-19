@@ -230,19 +230,21 @@ func expandLoopIteration(step *Step, iteration int, iterVars map[string]string) 
 		// only the already-resolved path embedded in an oversized
 		// description_file stub (gastownhall/gascity#4860).
 		title := substituteLoopVars(bodyStep.Title, iterVars)
-		description := substituteDescriptionPreservingPath(
-			bodyStep.Description,
+		description := substituteSpanTextPreservingPath(
+			spanText{text: bodyStep.Description, spans: bodyStep.StubVariableSpans},
 			bodyStep.DescriptionFileResolvedPath,
-			func(value string) string {
-				return substituteLoopVars(value, iterVars)
+			func(value spanText) spanText {
+				return substituteLoopVarsInSpanText(value, iterVars)
 			},
 		)
 
 		clone := cloneStep(bodyStep)
 		clone.ID = iterID
 		clone.Title = title
-		clone.Description = description
+		clone.Description = description.text
+		clone.StubVariableSpans = description.spans
 		clone.Timeout = substituteLoopVars(bodyStep.Timeout, iterVars)
+		clone.PackRootRefs, clone.PackRootTail = substituteLoopVarsInRefs(bodyStep.PackRootRefs, bodyStep.PackRootTail, iterVars)
 		clone.SourceLocation = fmt.Sprintf("%s.iter%d", bodyStep.SourceLocation, iteration)
 
 		// Add loop variables to ExpandVars for nested expansion.
@@ -273,11 +275,24 @@ func expandLoopIteration(step *Step, iteration int, iterVars map[string]string) 
 
 // substituteLoopVars replaces {varname} placeholders with values from vars map.
 func substituteLoopVars(s string, vars map[string]string) string {
-	if vars == nil || s == "" {
+	return substituteLoopVarsInSpanText(spanText{text: s}, vars).text
+}
+
+// substituteLoopVarsInRefs returns the references and terminal reference with
+// the iteration variables applied, so a recorded {{pack_root}} asset reference
+// names the file its iteration resolves rather than the loop template.
+func substituteLoopVarsInRefs(refs []string, tail *string, vars map[string]string) ([]string, *string) {
+	return substitutePackRootRefs(refs, tail, func(s string) string { return substituteLoopVars(s, vars) })
+}
+
+// substituteLoopVarsInSpanText is substituteLoopVars for a description whose
+// ranges move with every edit.
+func substituteLoopVarsInSpanText(s spanText, vars map[string]string) spanText {
+	if vars == nil || s.text == "" {
 		return s
 	}
 	for k, v := range vars {
-		s = strings.ReplaceAll(s, "{"+k+"}", v)
+		s = s.replaceAllString("{"+k+"}", v)
 	}
 	return s
 }

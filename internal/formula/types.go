@@ -143,6 +143,10 @@ type Formula struct {
 	// Source tracks where this formula was loaded from (set by parser).
 	Source string `json:"source,omitempty"`
 
+	// packRootExplicit records that the caller or a declared default supplied
+	// pack_root, so step beads do not derive gc.pack_root over it.
+	packRootExplicit bool
+
 	// ContentHash is the SHA-256 hex digest of the raw formula file bytes.
 	// Set by ParseFile; empty for formulas parsed from in-memory bytes.
 	// Resolve keeps the child's hash for an extends-based formula, so it
@@ -354,6 +358,39 @@ type Step struct {
 	// (e.g. an asset shipped under a literal "{target}.md" filename) gets
 	// corrupted by the same substitution pass (gastownhall/gascity#4860).
 	DescriptionFileResolvedPath string `json:"-"` // Internal only, not serialized to JSON
+
+	// StubVariableSpans records where the generated Formula Variables bodies
+	// sit in Description, recorded when the parser builds the stub and carried
+	// through every substitution and {target.description} composition. A later
+	// expansion rebinds pack_root only inside these spans and never reads the
+	// description text to find a block.
+	StubVariableSpans []descriptionSpan `json:"-"` // Internal only, not serialized to JSON
+
+	// PackRoot is the absolute root (Dir of the formula layer) of the layer
+	// that supplied this step's own prompt text: the layer shipping the
+	// description_file that won layer resolution, or the layer holding the
+	// formula file for an inline description. Inherited steps keep the root
+	// of the formula that defined them, so an extending formula's inherited
+	// step points at the base pack. Empty when it cannot be determined.
+	PackRoot string `json:"-"` // Internal only, not serialized to JSON
+
+	// PackRootRefs lists the distinct <rel> values of
+	// {{pack_root}}/assets/<rel> references found in an oversized
+	// description_file's bytes. The generated stub does not carry the file
+	// text, so the references are recorded at parse time for the render pass.
+	PackRootRefs []string `json:"-"` // Internal only, not serialized to JSON
+
+	// PackRootTail is the untrimmed <rel> of a reference that ends exactly at
+	// the end of the prompt text, kept out of PackRootRefs because text composed
+	// after the prompt can extend it. Nil when no reference ends there. The
+	// pointed-to value is never mutated.
+	PackRootTail *string `json:"-"` // Internal only, not serialized to JSON
+
+	// ExplicitPackRoot is the pack_root value an expansion bound for this
+	// step (an expand_vars override or the expansion formula's declared
+	// default). When set, {{pack_root}} renders to it instead of the derived
+	// PackRoot and the step gets no derived gc.pack_root metadata.
+	ExplicitPackRoot *string `json:"-"` // Internal only, not serialized to JSON
 }
 
 // DrainSpec defines a graph.v2 drain control step.
