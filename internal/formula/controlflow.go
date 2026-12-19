@@ -288,7 +288,7 @@ func substituteLoopVarsInRefs(refs []string, vars map[string]string) []string {
 	}
 	out := make([]string, 0, len(refs))
 	for _, ref := range refs {
-		if sub := substituteLoopVars(ref, vars); !slices.Contains(out, sub) {
+		if sub := endPackRootRef(substituteLoopVars(ref, vars)); sub != "" && !slices.Contains(out, sub) {
 			out = append(out, sub)
 		}
 	}

@@ -23,6 +23,19 @@ const packRootRelPattern = "(?:[^\\s\"'`)\\]}<>{]|\\{[^{}\\s\"'`]+\\})+"
 // packRootAssetRef matches {{pack_root}}/assets/<rel> and captures <rel>.
 var packRootAssetRef = regexp.MustCompile("\\{\\{pack_root\\}\\}/assets/(" + packRootRelPattern + ")")
 
+// packRootRelPrefix matches the leading run of a substituted reference that
+// packRootAssetRef would read as <rel>.
+var packRootRelPrefix = regexp.MustCompile("^" + packRootRelPattern)
+
+// endPackRootRef returns the <rel> a reference names once its placeholders are
+// substituted: it ends where packRootAssetRef would end it in the substituted
+// text, so a value holding whitespace or a delimiter moves the end of the
+// reference the same way in inline and stub delivery. It returns "" when no
+// <rel> is left.
+func endPackRootRef(rel string) string {
+	return strings.TrimRight(packRootRelPrefix.FindString(rel), ".,;:")
+}
+
 // packRootReference matches a {{pack_root}} placeholder and, when it is
 // followed by /assets/<rel>, captures <rel>.
 var packRootReference = regexp.MustCompile("\\{\\{pack_root\\}\\}(?:/assets/(" + packRootRelPattern + "))?")
@@ -199,7 +212,7 @@ func (p *Parser) renderPackRootStep(step *Step, formulaName string, warn func(st
 		return
 	}
 	isStub := step.DescriptionFileResolvedPath != ""
-	listRefs := isStub && len(step.PackRootRefs) > 0 && !strings.Contains(step.Description, packRootAssetsListHeader)
+	listRefs := isStub && len(step.PackRootRefs) > 0
 	if !strings.Contains(step.Description, packRootPlaceholder) && !listRefs {
 		return
 	}
@@ -238,7 +251,9 @@ func (p *Parser) renderPackRootStep(step *Step, formulaName string, warn func(st
 	})
 
 	if listRefs {
-		step.Description = appendResolvedPackAssets(step.Description, step.PackRootRefs, func(rel string) (string, bool) {
+		refs := step.PackRootRefs
+		step.PackRootRefs = nil
+		step.Description = appendResolvedPackAssets(step.Description, refs, func(rel string) (string, bool) {
 			path, ok := p.resolvePackRootAsset(step.PackRoot, rel)
 			if !ok {
 				warnUnresolved(packRootPlaceholder+"/assets/"+rel, noLayer)
