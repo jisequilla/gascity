@@ -930,7 +930,7 @@ func (p *Parser) resolveDescriptionFiles(steps []*Step, baseDir string, strict b
 			continue
 		}
 		step.PackRoot = filepath.Dir(absoluteLayer(baseDir))
-		step.PackRootRefs = nil
+		step.PackRootRefs, step.PackRootTail = nil, nil
 		if step.DescriptionFile != "" {
 			data, path, layerRoot, err := p.readDescriptionFile(step.DescriptionFile, baseDir)
 			if layerRoot != "" {
@@ -948,7 +948,7 @@ func (p *Parser) resolveDescriptionFiles(steps []*Step, baseDir string, strict b
 					// templates, loop bodies) can recognize this stub and
 					// leave its embedded path untouched (gastownhall/gascity#4860).
 					step.DescriptionFileResolvedPath = path
-					step.PackRootRefs = packRootAssetRefs(data)
+					step.PackRootRefs, step.PackRootTail = scanPackRootRefs(data)
 				} else {
 					step.Description = string(data)
 					step.StubVariableSpans = nil

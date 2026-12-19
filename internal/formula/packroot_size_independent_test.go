@@ -3,6 +3,7 @@ package formula
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -114,6 +115,110 @@ env = "x.sh --flag"
 			if len(recipe.Warnings) != 0 {
 				t.Errorf("Warnings = %q, want none", recipe.Warnings)
 			}
+		})
+	}
+}
+
+// stubAssetList returns the lines of the generated "Resolved pack assets" list
+// with every pack root path rewritten to its unresolved-symlink spelling, or
+// nil when the description carries no list.
+func stubAssetList(description string, roots ...string) []string {
+	_, list, found := strings.Cut(description, packRootAssetsListHeader+"\n\n")
+	if !found {
+		return nil
+	}
+	for _, root := range roots {
+		list = strings.ReplaceAll(list, evalSymlinksOr(root), root)
+	}
+	return strings.Split(strings.TrimSuffix(list, "\n"), "\n")
+}
+
+func assertStubAssetList(t *testing.T, description string, size int, want []string, roots ...string) {
+	t.Helper()
+	got := stubAssetList(description, roots...)
+	if size <= descriptionFileInlineMaxBytes {
+		if got != nil {
+			t.Errorf("inline description carries an asset list: %q", got)
+		}
+		return
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("stub asset list = %q, want %q", got, want)
+	}
+}
+
+func listEntry(ref, path string) string {
+	if path == "" {
+		return "- `{{pack_root}}/assets/" + ref + "` -> unresolved"
+	}
+	return "- `{{pack_root}}/assets/" + ref + "` -> `" + path + "`"
+}
+
+func TestPackRootSizeIndependent_ForwardedPromptEndingInReferenceTakesWrapperSuffix(t *testing.T) {
+	const ref = "run {{pack_root}}/assets/run"
+	for name, size := range packRootDeliverySizes {
+		t.Run(name+"/suffix extends the reference", func(t *testing.T) {
+			recipe, packA := packRootForwardedFixture(t, size, ref, "{target.description}.sh", "run", "run.sh")
+			description := recipeStepByID(t, recipe, "work.fwd").Description
+			runSh := filepath.Join(packA, "assets", "run.sh")
+			if size <= descriptionFileInlineMaxBytes {
+				assertDescriptionNamesPath(t, description, runSh, true)
+			}
+			assertStubAssetList(t, description, size, []string{listEntry("run.sh", runSh)}, packA)
+			if len(recipe.Warnings) != 0 {
+				t.Errorf("Warnings = %q, want none", recipe.Warnings)
+			}
+		})
+		t.Run(name+"/suffix extends the reference and the file is missing", func(t *testing.T) {
+			recipe, packA := packRootForwardedFixture(t, size, ref, "{target.description}.sh", "run")
+			description := recipeStepByID(t, recipe, "work.fwd").Description
+			assertStubAssetList(t, description, size, []string{listEntry("run.sh", "")}, packA)
+			assertOneWarningAbout(t, recipe.Warnings, "{{pack_root}}/assets/run.sh")
+		})
+		t.Run(name+"/whitespace-separated wrapper keeps the reference", func(t *testing.T) {
+			recipe, packA := packRootForwardedFixture(t, size, ref, "{target.description} --flag", "run", "run.sh")
+			description := recipeStepByID(t, recipe, "work.fwd").Description
+			run := filepath.Join(packA, "assets", "run")
+			assertStubAssetList(t, description, size, []string{listEntry("run", run)}, packA)
+			if size <= descriptionFileInlineMaxBytes {
+				assertDescriptionNamesPath(t, description, run, true)
+			}
+			if len(recipe.Warnings) != 0 {
+				t.Errorf("Warnings = %q, want none", recipe.Warnings)
+			}
+		})
+		t.Run(name+"/reference also used earlier", func(t *testing.T) {
+			recipe, packA := packRootForwardedFixture(t, size, "a {{pack_root}}/assets/run b\n"+ref, "{target.description}.sh", "run", "run.sh")
+			description := recipeStepByID(t, recipe, "work.fwd").Description
+			run, runSh := filepath.Join(packA, "assets", "run"), filepath.Join(packA, "assets", "run.sh")
+			assertStubAssetList(t, description, size, []string{listEntry("run", run), listEntry("run.sh", runSh)}, packA)
+			if len(recipe.Warnings) != 0 {
+				t.Errorf("Warnings = %q, want none", recipe.Warnings)
+			}
+		})
+	}
+}
+
+func TestPackRootSizeIndependent_PunctuationOnlyReferenceStaysUnresolved(t *testing.T) {
+	const prompt = "run {{pack_root}}/assets/{env}\n"
+	for name, size := range packRootDeliverySizes {
+		t.Run(name, func(t *testing.T) {
+			pack, city := packRootExpansionFixture(t, packRootPaddedBody(prompt, size))
+			writePackRootFile(t, filepath.Join(pack, "formulas", "wf.toml"), `
+formula = "wf"
+version = 1
+
+[[steps]]
+id = "build"
+title = "Build"
+expand = "tmpl"
+[steps.expand_vars]
+env = ". --flag"
+`)
+			recipe := compilePackRoot(t, "wf", filepath.Join(pack, "formulas"), filepath.Join(city, "formulas"))
+			description := recipeStepByID(t, recipe, "build.run").Description
+			assertStubAssetList(t, description, size, []string{listEntry("", "")}, pack)
+			assertOneWarningAbout(t, recipe.Warnings, `"{{pack_root}}/assets/"`)
 		})
 	}
 }

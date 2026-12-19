@@ -30,10 +30,53 @@ var packRootRelPrefix = regexp.MustCompile("^" + packRootRelPattern)
 // endPackRootRef returns the <rel> a reference names once its placeholders are
 // substituted: it ends where packRootAssetRef would end it in the substituted
 // text, so a value holding whitespace or a delimiter moves the end of the
-// reference the same way in inline and stub delivery. It returns "" when no
-// <rel> is left.
-func endPackRootRef(rel string) string {
-	return strings.TrimRight(packRootRelPrefix.FindString(rel), ".,;:")
+// reference the same way in inline and stub delivery. ok is false when no <rel>
+// is left. A match that is only sentence punctuation is ok with an empty rel:
+// it is an unresolved reference, which inline delivery warns about, so stub
+// delivery records it too.
+func endPackRootRef(rel string) (string, bool) {
+	prefix := packRootRelPrefix.FindString(rel)
+	if prefix == "" {
+		return "", false
+	}
+	return strings.TrimRight(prefix, ".,;:"), true
+}
+
+// substitutePackRootRefs applies sub to recorded references and to the
+// terminal reference. Each reference ends where the substituted text would end
+// it. The terminal reference stays terminal while the substituted text is
+// still all <rel>; otherwise it ends inside the text and becomes a plain
+// reference.
+func substitutePackRootRefs(refs []string, tail *string, sub func(string) string) ([]string, *string) {
+	var out []string
+	for _, ref := range refs {
+		if rel, ok := endPackRootRef(sub(ref)); ok && !slices.Contains(out, rel) {
+			out = append(out, rel)
+		}
+	}
+	if tail == nil {
+		return out, nil
+	}
+	raw := sub(*tail)
+	if packRootRelPrefix.FindString(raw) == raw {
+		return out, &raw
+	}
+	if rel, ok := endPackRootRef(raw); ok && !slices.Contains(out, rel) {
+		out = append(out, rel)
+	}
+	return out, nil
+}
+
+// packRootRefList returns every reference recorded for the step, the terminal
+// one last.
+func (s *Step) packRootRefList() []string {
+	refs := slices.Clone(s.PackRootRefs)
+	if s.PackRootTail != nil {
+		if rel, ok := endPackRootRef(*s.PackRootTail); ok && !slices.Contains(refs, rel) {
+			refs = append(refs, rel)
+		}
+	}
+	return refs
 }
 
 // packRootReference matches a {{pack_root}} placeholder and, when it is
@@ -73,14 +116,33 @@ var stubPathLine = regexp.MustCompile("(?m)^- (?:Resolved prompt file|Original f
 // {{pack_root}}/assets/<rel> reference in text, in first-seen order, with
 // trailing sentence punctuation trimmed.
 func packRootAssetRefs(text []byte) []string {
-	var refs []string
-	for _, match := range packRootAssetRef.FindAllSubmatch(text, -1) {
-		rel := strings.TrimRight(string(match[1]), ".,;:")
-		if rel != "" && !slices.Contains(refs, rel) {
+	refs, tail := scanPackRootRefs(text)
+	if tail != nil {
+		if rel, ok := endPackRootRef(*tail); ok && !slices.Contains(refs, rel) {
 			refs = append(refs, rel)
 		}
 	}
 	return refs
+}
+
+// scanPackRootRefs returns the distinct <rel> values of the references in
+// text, and separately the untrimmed <rel> of a reference that ends exactly at
+// the end of text. Text appended after that reference can extend it, so its
+// end is decided only once the text around it is known.
+func scanPackRootRefs(text []byte) (refs []string, tail *string) {
+	matches := packRootAssetRef.FindAllSubmatchIndex(text, -1)
+	if n := len(matches); n > 0 && matches[n-1][1] == len(text) {
+		raw := string(text[matches[n-1][2]:matches[n-1][3]])
+		tail = &raw
+		matches = matches[:n-1]
+	}
+	for _, m := range matches {
+		rel := strings.TrimRight(string(text[m[2]:m[3]]), ".,;:")
+		if !slices.Contains(refs, rel) {
+			refs = append(refs, rel)
+		}
+	}
+	return refs, tail
 }
 
 // resolvePackRootAsset returns the absolute path of assets/<rel> in the
@@ -212,7 +274,8 @@ func (p *Parser) renderPackRootStep(step *Step, formulaName string, warn func(st
 		return
 	}
 	isStub := step.DescriptionFileResolvedPath != ""
-	listRefs := isStub && len(step.PackRootRefs) > 0
+	recordedRefs := step.packRootRefList()
+	listRefs := isStub && len(recordedRefs) > 0
 	if !strings.Contains(step.Description, packRootPlaceholder) && !listRefs {
 		return
 	}
@@ -251,9 +314,8 @@ func (p *Parser) renderPackRootStep(step *Step, formulaName string, warn func(st
 	})
 
 	if listRefs {
-		refs := step.PackRootRefs
-		step.PackRootRefs = nil
-		step.Description = appendResolvedPackAssets(step.Description, refs, func(rel string) (string, bool) {
+		step.PackRootRefs, step.PackRootTail = nil, nil
+		step.Description = appendResolvedPackAssets(step.Description, recordedRefs, func(rel string) (string, bool) {
 			path, ok := p.resolvePackRootAsset(step.PackRoot, rel)
 			if !ok {
 				warnUnresolved(packRootPlaceholder+"/assets/"+rel, noLayer)

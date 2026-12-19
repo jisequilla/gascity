@@ -380,6 +380,12 @@ type Step struct {
 	// text, so the references are recorded at parse time for the render pass.
 	PackRootRefs []string `json:"-"` // Internal only, not serialized to JSON
 
+	// PackRootTail is the untrimmed <rel> of a reference that ends exactly at
+	// the end of the prompt text, kept out of PackRootRefs because text composed
+	// after the prompt can extend it. Nil when no reference ends there. The
+	// pointed-to value is never mutated.
+	PackRootTail *string `json:"-"` // Internal only, not serialized to JSON
+
 	// ExplicitPackRoot is the pack_root value an expansion bound for this
 	// step (an expand_vars override or the expansion formula's declared
 	// default). When set, {{pack_root}} renders to it instead of the derived

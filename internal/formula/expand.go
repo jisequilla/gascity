@@ -343,26 +343,45 @@ func substituteSingleBraceVars(value spanText, vars map[string]string) spanText 
 	return protected
 }
 
-// substituteExpansionRefs returns refs with the expansion placeholders applied
-// and, when target is not nil, the target placeholders first, so a recorded
-// {{pack_root}} asset reference names the file the expanded step resolves in
-// either delivery. A reference that still holds an unknown {name} stays in
-// place for a later loop to fill, and ends where the substituted text would end
-// it.
-func substituteExpansionRefs(refs []string, target *Step, vars map[string]string) []string {
-	if len(refs) == 0 {
-		return refs
-	}
-	out := make([]string, 0, len(refs))
-	for _, ref := range refs {
+// substituteExpansionRefs returns the references and terminal reference with
+// the target placeholders (when target is not nil) and then the expansion
+// placeholders applied, so a recorded {{pack_root}} asset reference names the
+// file the expanded step resolves in either delivery. A reference that still
+// holds an unknown {name} stays in place for a later loop to fill, and ends
+// where the substituted text would end it.
+func substituteExpansionRefs(refs []string, tail *string, target *Step, vars map[string]string) ([]string, *string) {
+	return substitutePackRootRefs(refs, tail, func(ref string) string {
 		if target != nil {
 			ref = substituteTargetPlaceholders(ref, target)
 		}
-		if sub := endPackRootRef(substituteVars(ref, vars)); sub != "" && !slices.Contains(out, sub) {
-			out = append(out, sub)
+		return substituteVars(ref, vars)
+	})
+}
+
+// composeForwardedRefs returns the references of a step whose template
+// forwards the target's prompt through {target.description}. The forwarded text
+// takes no {target.*} substitution, and the text the template puts after each
+// copy of the prompt can extend the reference that ends the prompt, exactly as
+// it does when the prompt is inline. A reference that still ends the composed
+// text stays terminal.
+func composeForwardedRefs(expanded, tmpl, target *Step, vars map[string]string) ([]string, *string) {
+	refs, tail := substituteExpansionRefs(expanded.PackRootRefs, expanded.PackRootTail, nil, vars)
+	if tail == nil {
+		return refs, nil
+	}
+	var terminal *string
+	parts := strings.Split(tmpl.Description, "{target.description}")
+	for i := 1; i < len(parts); i++ {
+		raw := *tail + substituteVars(substituteTargetPlaceholders(parts[i], target), vars)
+		if i == len(parts)-1 && packRootRelPrefix.FindString(raw) == raw {
+			terminal = &raw
+			continue
+		}
+		if rel, ok := endPackRootRef(raw); ok && !slices.Contains(refs, rel) {
+			refs = append(refs, rel)
 		}
 	}
-	return out
+	return refs, terminal
 }
 
 // forwardTargetPackRoot makes an expanded step that forwards the target's
@@ -387,6 +406,7 @@ func forwardTargetPackRoot(expanded, tmpl, target *Step) (forwardedRefs bool) {
 		return false
 	}
 	expanded.PackRootRefs = slices.Clone(target.PackRootRefs)
+	expanded.PackRootTail = target.PackRootTail
 	return true
 }
 
@@ -449,11 +469,11 @@ func expandStep(target *Step, template []*Step, depth int, vars map[string]strin
 		expanded.ID = substituteVars(substituteTargetPlaceholders(tmpl.ID, target), vars)
 		expanded.Title = substituteVars(substituteTargetPlaceholders(tmpl.Title, target), vars)
 		expanded.Description, expanded.DescriptionFileResolvedPath, expanded.StubVariableSpans = substituteExpandedDescription(tmpl, target, vars)
-		refsTarget := target
 		if forwardTargetPackRoot(expanded, tmpl, target) {
-			refsTarget = nil
+			expanded.PackRootRefs, expanded.PackRootTail = composeForwardedRefs(expanded, tmpl, target, vars)
+		} else {
+			expanded.PackRootRefs, expanded.PackRootTail = substituteExpansionRefs(expanded.PackRootRefs, expanded.PackRootTail, target, vars)
 		}
-		expanded.PackRootRefs = substituteExpansionRefs(expanded.PackRootRefs, refsTarget, vars)
 		if value, ok := vars[packRootVarName]; ok {
 			expanded.ExplicitPackRoot = &value
 		}

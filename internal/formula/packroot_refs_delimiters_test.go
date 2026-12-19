@@ -6,18 +6,21 @@ import (
 	"testing"
 )
 
-// packRootDeliverySizes are the two ways a description_file reaches a step:
-// inline (at most descriptionFileInlineMaxBytes) and as an oversized stub.
+// packRootDeliverySizes are the exact prompt sizes on either side of the
+// inline limit: descriptionFileInlineMaxBytes arrives inline, one byte more as
+// a stub.
 var packRootDeliverySizes = map[string]int{
-	"inline": 0,
-	"stub":   descriptionFileInlineMaxBytes + 512,
+	"inline": descriptionFileInlineMaxBytes,
+	"stub":   descriptionFileInlineMaxBytes + 1,
 }
 
+// packRootPaddedBody returns body behind leading spaces, size bytes in all, so
+// the prompt still ends exactly where body ends.
 func packRootPaddedBody(body string, size int) string {
-	if size == 0 {
-		return body
+	if len(body) > size {
+		panic("pack_root test body exceeds its delivery size")
 	}
-	return body + "\n" + strings.Repeat("p", size)
+	return strings.Repeat(" ", size-len(body)) + body
 }
 
 func packRootDelimiterFixture(t *testing.T, prompt string) (pack, city string) {
@@ -85,7 +88,7 @@ func TestPackRootRefs_CommaSeparatedReferences(t *testing.T) {
 			}
 			a, b := filepath.Join(city, "assets", "a"), filepath.Join(pack, "assets", "b")
 			wants := []string{"--files=" + a + "," + b}
-			if size != 0 {
+			if size > descriptionFileInlineMaxBytes {
 				wants = []string{"`{{pack_root}}/assets/a` -> `" + a + "`", "`{{pack_root}}/assets/b` -> `" + b + "`"}
 			}
 			got := recipeStepByID(t, recipe, "iter1.work").Description

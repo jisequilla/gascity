@@ -12,7 +12,6 @@ package formula
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 )
 
@@ -245,7 +244,7 @@ func expandLoopIteration(step *Step, iteration int, iterVars map[string]string) 
 		clone.Description = description.text
 		clone.StubVariableSpans = description.spans
 		clone.Timeout = substituteLoopVars(bodyStep.Timeout, iterVars)
-		clone.PackRootRefs = substituteLoopVarsInRefs(bodyStep.PackRootRefs, iterVars)
+		clone.PackRootRefs, clone.PackRootTail = substituteLoopVarsInRefs(bodyStep.PackRootRefs, bodyStep.PackRootTail, iterVars)
 		clone.SourceLocation = fmt.Sprintf("%s.iter%d", bodyStep.SourceLocation, iteration)
 
 		// Add loop variables to ExpandVars for nested expansion.
@@ -279,20 +278,11 @@ func substituteLoopVars(s string, vars map[string]string) string {
 	return substituteLoopVarsInSpanText(spanText{text: s}, vars).text
 }
 
-// substituteLoopVarsInRefs returns refs with the iteration variables applied,
-// so a recorded {{pack_root}} asset reference names the file its iteration
-// resolves rather than the loop template.
-func substituteLoopVarsInRefs(refs []string, vars map[string]string) []string {
-	if len(refs) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(refs))
-	for _, ref := range refs {
-		if sub := endPackRootRef(substituteLoopVars(ref, vars)); sub != "" && !slices.Contains(out, sub) {
-			out = append(out, sub)
-		}
-	}
-	return out
+// substituteLoopVarsInRefs returns the references and terminal reference with
+// the iteration variables applied, so a recorded {{pack_root}} asset reference
+// names the file its iteration resolves rather than the loop template.
+func substituteLoopVarsInRefs(refs []string, tail *string, vars map[string]string) ([]string, *string) {
+	return substitutePackRootRefs(refs, tail, func(s string) string { return substituteLoopVars(s, vars) })
 }
 
 // substituteLoopVarsInSpanText is substituteLoopVars for a description whose
