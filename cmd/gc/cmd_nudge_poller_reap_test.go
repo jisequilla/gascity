@@ -30,6 +30,9 @@ func liftNudgePollerTestBinaryGuard(t *testing.T) {
 func TestEnsureNudgePollerReapsExitedPoller(t *testing.T) {
 	liftNudgePollerTestBinaryGuard(t)
 	cityPath := t.TempDir()
+	hold := filepath.Join(t.TempDir(), "hold")
+	t.Cleanup(func() { _ = os.WriteFile(hold, nil, 0o644) })
+	t.Setenv(productMetricsDirectChildEnvSpyHoldPath, hold)
 	captureProductMetricsDirectChildEnv(t, func() error {
 		return ensureNudgePoller(cityPath, "worker", "session-worker")
 	})
@@ -41,6 +44,12 @@ func TestEnsureNudgePollerReapsExitedPoller(t *testing.T) {
 	if err != nil {
 		t.Fatalf("poller pid %q: %v", data, err)
 	}
+	if got := testutil.ProcessState(t, pid); got != testutil.ProcessLive {
+		t.Fatalf("poller state before release = %s, want live", got)
+	}
+	if err := os.WriteFile(hold, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	testutil.WaitForProcessState(t, pid, testutil.ProcessGone)
 }
 
@@ -49,6 +58,9 @@ func TestEnsureNudgePollerReapsPollerWhenPIDWriteFails(t *testing.T) {
 		t.Skip("directory permissions do not bind root")
 	}
 	liftNudgePollerTestBinaryGuard(t)
+	hold := filepath.Join(t.TempDir(), "hold")
+	t.Cleanup(func() { _ = os.WriteFile(hold, nil, 0o644) })
+	t.Setenv(productMetricsDirectChildEnvSpyHoldPath, hold)
 	t.Setenv(productMetricsDirectChildEnvSpyPath, filepath.Join(t.TempDir(), "child.env"))
 	cityPath := t.TempDir()
 	pidPath := nudgePollerPIDPath(cityPath, "session-worker", "worker")
@@ -64,14 +76,17 @@ func TestEnsureNudgePollerReapsPollerWhenPIDWriteFails(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(pidDir, 0o755) })
 
-	before := testutil.ZombieChildPIDs(t)
-	if err := ensureNudgePoller(cityPath, "worker", "session-worker"); err == nil {
-		t.Fatal("ensureNudgePoller succeeded, want pid write error")
+	zombiesBefore := testutil.ZombieChildPIDs(t)
+	err := ensureNudgePoller(cityPath, "worker", "session-worker")
+	if err == nil || !strings.Contains(err.Error(), "write nudge poller pid") {
+		t.Fatalf("ensureNudgePoller error = %v, want the pid write error", err)
 	}
-	time.Sleep(500 * time.Millisecond)
+	if left := testutil.LiveChildPIDsMatching(t, cityPath); len(left) != 0 {
+		t.Fatalf("poller child still running after the failed pid write: %v", left)
+	}
 	for pid := range testutil.ZombieChildPIDs(t) {
-		if !before[pid] {
-			t.Fatalf("poller child %d is a zombie after the failed pid write", pid)
+		if !zombiesBefore[pid] {
+			t.Fatalf("poller child %d is an unreaped zombie after the failed pid write", pid)
 		}
 	}
 }
@@ -99,7 +114,13 @@ func TestNudgePollerCommandWaitReturnsWhenOnlyPollerExits(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("poller Wait: %v", err)
+		}
+		if got := testutil.ProcessState(t, testutil.WaitForPIDFile(t, grandchildPID)); got != testutil.ProcessLive {
+			t.Fatalf("background grandchild state = %s, want live", got)
+		}
 	case <-time.After(testutil.ExecRaceTimeout):
 		t.Fatal("Wait did not return after the poller exited: a grandchild holding the poller's stdout blocks it")
 	}

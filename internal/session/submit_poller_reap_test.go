@@ -6,17 +6,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gastownhall/gascity/internal/testutil"
 )
 
 // writeReapPollerScript installs a stand-in poller executable that records its
 // own pid in pidFile and then runs body.
-func writeReapPollerScript(t *testing.T, pidFile, body string) {
+func writeReapPollerScript(t *testing.T, pidFile, body string) string {
 	t.Helper()
 	exe := filepath.Join(t.TempDir(), "poller")
 	script := fmt.Sprintf("#!/bin/sh\necho $$ > %q\n%s\n", pidFile, body)
@@ -26,25 +24,7 @@ func writeReapPollerScript(t *testing.T, pidFile, body string) {
 	orig := sessionSubmitPollerExecutable
 	sessionSubmitPollerExecutable = func() (string, error) { return exe, nil }
 	t.Cleanup(func() { sessionSubmitPollerExecutable = orig })
-}
-
-func readReapPollerPID(t *testing.T, pidFile string) int {
-	t.Helper()
-	deadline := time.Now().Add(testutil.ExecRaceTimeout)
-	for {
-		data, err := os.ReadFile(pidFile)
-		if err == nil && strings.HasSuffix(string(data), "\n") {
-			pid, convErr := strconv.Atoi(strings.TrimSpace(string(data)))
-			if convErr != nil {
-				t.Fatalf("poller pid %q: %v", data, convErr)
-			}
-			return pid
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("poller did not record its pid in %s", pidFile)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	return exe
 }
 
 func TestEnsureSessionSubmitPollerReapsExitedPoller(t *testing.T) {
@@ -52,12 +32,13 @@ func TestEnsureSessionSubmitPollerReapsExitedPoller(t *testing.T) {
 	scratch := t.TempDir()
 	pidFile := filepath.Join(scratch, "child.pid")
 	release := filepath.Join(scratch, "release")
-	writeReapPollerScript(t, pidFile, fmt.Sprintf("while [ ! -e %q ]; do sleep 0.05; done", release))
+	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o644) })
+	writeReapPollerScript(t, pidFile, fmt.Sprintf("i=0; while [ ! -e %q ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done", release))
 
 	if err := ensureSessionSubmitPoller(cityPath, "agent", "s-test"); err != nil {
 		t.Fatalf("ensureSessionSubmitPoller: %v", err)
 	}
-	pid := readReapPollerPID(t, pidFile)
+	pid := testutil.WaitForPIDFile(t, pidFile)
 	if got := testutil.ProcessState(t, pid); got != testutil.ProcessLive {
 		t.Fatalf("poller state before release = %s, want live", got)
 	}
@@ -74,7 +55,7 @@ func TestEnsureSessionSubmitPollerReapsPollerWhenPIDWriteFails(t *testing.T) {
 	cityPath := t.TempDir()
 	scratch := t.TempDir()
 	pidFile := filepath.Join(scratch, "child.pid")
-	writeReapPollerScript(t, pidFile, "sleep 30")
+	exe := writeReapPollerScript(t, pidFile, "sleep 30")
 
 	pidPath := sessionSubmitPollerPIDPath(cityPath, "s-test", "agent")
 	pidDir := filepath.Dir(pidPath)
@@ -91,14 +72,17 @@ func TestEnsureSessionSubmitPollerReapsPollerWhenPIDWriteFails(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(pidDir, 0o755) })
 
-	before := testutil.ZombieChildPIDs(t)
-	if err := ensureSessionSubmitPoller(cityPath, "agent", "s-test"); err == nil {
-		t.Fatal("ensureSessionSubmitPoller succeeded, want pid write error")
+	zombiesBefore := testutil.ZombieChildPIDs(t)
+	err := ensureSessionSubmitPoller(cityPath, "agent", "s-test")
+	if err == nil || !strings.Contains(err.Error(), "write nudge poller pid") {
+		t.Fatalf("ensureSessionSubmitPoller error = %v, want the pid write error", err)
 	}
-	time.Sleep(500 * time.Millisecond)
+	if left := testutil.LiveChildPIDsMatching(t, exe); len(left) != 0 {
+		t.Fatalf("poller child still running after the failed pid write: %v", left)
+	}
 	for pid := range testutil.ZombieChildPIDs(t) {
-		if !before[pid] {
-			t.Fatalf("poller child %d is a zombie after the failed pid write", pid)
+		if !zombiesBefore[pid] {
+			t.Fatalf("poller child %d is an unreaped zombie after the failed pid write", pid)
 		}
 	}
 }

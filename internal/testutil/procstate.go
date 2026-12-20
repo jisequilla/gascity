@@ -4,6 +4,7 @@ package testutil
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
@@ -83,4 +84,49 @@ func ZombieChildPIDs(t testing.TB) map[int]bool {
 		}
 	}
 	return zombies
+}
+
+// LiveChildPIDsMatching lists the children of this process that have not
+// exited and whose command line contains marker. A zombie's command line is
+// gone, so it never matches: use ZombieChildPIDs for those. It reads ps(1).
+func LiveChildPIDsMatching(t testing.TB, marker string) []int {
+	t.Helper()
+	out, err := exec.Command("ps", "-axo", "pid=,ppid=,stat=,command=").Output()
+	if err != nil {
+		t.Fatalf("ps -axo pid=,ppid=,stat=,command=: %v", err)
+	}
+	var pids []int
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 4 || strings.HasPrefix(fields[2], "Z") || !strings.Contains(line, marker) {
+			continue
+		}
+		pid, pidErr := strconv.Atoi(fields[0])
+		ppid, ppidErr := strconv.Atoi(fields[1])
+		if pidErr == nil && ppidErr == nil && ppid == os.Getpid() {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+// WaitForPIDFile polls path until it holds a complete newline-terminated pid
+// and returns it, failing the test after ExecRaceTimeout.
+func WaitForPIDFile(t testing.TB, path string) int {
+	t.Helper()
+	deadline := time.Now().Add(ExecRaceTimeout)
+	for {
+		data, err := os.ReadFile(path)
+		if err == nil && strings.HasSuffix(string(data), "\n") {
+			pid, convErr := strconv.Atoi(strings.TrimSpace(string(data)))
+			if convErr != nil {
+				t.Fatalf("%s holds %q: %v", path, data, convErr)
+			}
+			return pid
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(fmt.Sprintf("no pid recorded in %s after %s", path, ExecRaceTimeout))
+		}
+		time.Sleep(processStatePollInterval)
+	}
 }
