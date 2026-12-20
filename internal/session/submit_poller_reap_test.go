@@ -14,7 +14,7 @@ import (
 
 // writeReapPollerScript installs a stand-in poller executable that records its
 // own pid in pidFile and then runs body.
-func writeReapPollerScript(t *testing.T, pidFile, body string) string {
+func writeReapPollerScript(t *testing.T, pidFile, body string) {
 	t.Helper()
 	exe := filepath.Join(t.TempDir(), "poller")
 	script := fmt.Sprintf("#!/bin/sh\necho $$ > %q\n%s\n", pidFile, body)
@@ -24,7 +24,6 @@ func writeReapPollerScript(t *testing.T, pidFile, body string) string {
 	orig := sessionSubmitPollerExecutable
 	sessionSubmitPollerExecutable = func() (string, error) { return exe, nil }
 	t.Cleanup(func() { sessionSubmitPollerExecutable = orig })
-	return exe
 }
 
 func TestEnsureSessionSubmitPollerReapsExitedPoller(t *testing.T) {
