@@ -1043,10 +1043,14 @@ func ensureSessionSubmitPoller(cityPath, agentName, sessionName string) error {
 		cmd.Stderr = logFile
 		processgroup.StartCommandInNewGroup(cmd)
 		return nudgepoller.StartDetached(cmd, func(pid int) error {
-			return writeSessionSubmitPollerPID(pidPath, pid)
+			return recordSessionSubmitPollerPID(pidPath, pid)
 		})
 	})
 }
+
+// recordSessionSubmitPollerPID persists a started poller's pid; tests replace
+// it to observe the child at the recording boundary.
+var recordSessionSubmitPollerPID = writeSessionSubmitPollerPID
 
 // newSessionSubmitPollerCommand builds the detached poller child over
 // environ, without the spawning session's identity (nudgepoller.ChildEnv),

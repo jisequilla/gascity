@@ -3511,10 +3511,14 @@ func ensureNudgePoller(cityPath, agentName, sessionName string) error {
 		}
 		cmd := newNudgePollerCommand(exe, processEnvSnapshotExcludingNativeDoltOpen(), cityPath, sessionName, agentName)
 		return nudgepoller.StartDetached(cmd, func(pid int) error {
-			return writeNudgePollerPID(pidPath, pid)
+			return recordNudgePollerPID(pidPath, pid)
 		})
 	})
 }
+
+// recordNudgePollerPID persists a started poller's pid; tests replace it to
+// observe the child at the recording boundary.
+var recordNudgePollerPID = writeNudgePollerPID
 
 // newNudgePollerCommand builds the detached poller child over environ, without
 // the spawning session's identity (nudgepoller.ChildEnv), so the poller

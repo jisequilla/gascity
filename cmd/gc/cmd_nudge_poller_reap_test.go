@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -54,40 +55,34 @@ func TestEnsureNudgePollerReapsExitedPoller(t *testing.T) {
 }
 
 func TestEnsureNudgePollerReapsPollerWhenPIDWriteFails(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("directory permissions do not bind root")
-	}
 	liftNudgePollerTestBinaryGuard(t)
 	hold := filepath.Join(t.TempDir(), "hold")
 	t.Cleanup(func() { _ = os.WriteFile(hold, nil, 0o644) })
 	t.Setenv(productMetricsDirectChildEnvSpyHoldPath, hold)
 	t.Setenv(productMetricsDirectChildEnvSpyPath, filepath.Join(t.TempDir(), "child.env"))
-	cityPath := t.TempDir()
-	pidPath := nudgePollerPIDPath(cityPath, "session-worker", "worker")
-	pidDir := filepath.Dir(pidPath)
-	if err := os.MkdirAll(pidDir, 0o755); err != nil {
-		t.Fatal(err)
+	writeErr := errors.New("write nudge poller pid: injected failure")
+	recordedPID := 0
+	liveWhenRecorded := ""
+	original := recordNudgePollerPID
+	t.Cleanup(func() { recordNudgePollerPID = original })
+	recordNudgePollerPID = func(_ string, pid int) error {
+		recordedPID = pid
+		liveWhenRecorded = testutil.ProcessState(t, pid)
+		return writeErr
 	}
-	if err := os.WriteFile(pidPath+".lock", nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(pidDir, 0o555); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(pidDir, 0o755) })
 
-	zombiesBefore := testutil.ZombieChildPIDs(t)
-	err := ensureNudgePoller(cityPath, "worker", "session-worker")
-	if err == nil || !strings.Contains(err.Error(), "write nudge poller pid") {
+	err := ensureNudgePoller(t.TempDir(), "worker", "session-worker")
+	if !errors.Is(err, writeErr) {
 		t.Fatalf("ensureNudgePoller error = %v, want the pid write error", err)
 	}
-	if left := testutil.LiveChildPIDsMatching(t, cityPath); len(left) != 0 {
-		t.Fatalf("poller child still running after the failed pid write: %v", left)
+	if recordedPID == 0 {
+		t.Fatal("the pid recording step never ran")
 	}
-	for pid := range testutil.ZombieChildPIDs(t) {
-		if !zombiesBefore[pid] {
-			t.Fatalf("poller child %d is an unreaped zombie after the failed pid write", pid)
-		}
+	if liveWhenRecorded != testutil.ProcessLive {
+		t.Fatalf("poller %d state at recording = %s, want live", recordedPID, liveWhenRecorded)
+	}
+	if got := testutil.ProcessState(t, recordedPID); got != testutil.ProcessGone {
+		t.Fatalf("poller %d state right after the failed pid write = %s, want gone", recordedPID, got)
 	}
 }
 
