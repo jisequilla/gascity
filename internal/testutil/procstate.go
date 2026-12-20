@@ -4,7 +4,6 @@ package testutil
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
@@ -125,7 +124,7 @@ func WaitForPIDFile(t testing.TB, path string) int {
 			return pid
 		}
 		if time.Now().After(deadline) {
-			t.Fatal(fmt.Sprintf("no pid recorded in %s after %s", path, ExecRaceTimeout))
+			t.Fatalf("no pid recorded in %s after %s", path, ExecRaceTimeout)
 		}
 		time.Sleep(processStatePollInterval)
 	}
