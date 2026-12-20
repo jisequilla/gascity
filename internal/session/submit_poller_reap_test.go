@@ -50,7 +50,7 @@ func TestEnsureSessionSubmitPollerReapsExitedPoller(t *testing.T) {
 func TestEnsureSessionSubmitPollerReapsPollerWhenPIDWriteFails(t *testing.T) {
 	cityPath := t.TempDir()
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
-	writeReapPollerScript(t, pidFile, "sleep 30")
+	writeReapPollerScript(t, pidFile, "exec sleep 30")
 	writeErr := errors.New("write nudge poller pid: injected failure")
 	recordedPID := 0
 	liveWhenRecorded := ""
