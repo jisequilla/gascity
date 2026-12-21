@@ -1142,9 +1142,10 @@ func descriptionFileReferenceDescription(rawPath, resolvedPath string, size int,
 }
 
 // descriptionFileReferenceStub builds the stub of
-// descriptionFileReferenceDescription and also returns the byte span of its
-// generated variables body (the lines between the bash fence and its close),
-// the only region a later expansion may rebind.
+// descriptionFileReferenceDescription and also returns, in ascending order,
+// the byte ranges of its generated text a later expansion treats specially:
+// the two prompt file lines (without their newline) and, when the stub has a
+// pack_root variable, its pack_root assignment (without its newline).
 func descriptionFileReferenceStub(rawPath, resolvedPath string, size int, vars map[string]*VarDef, content []byte) (string, []descriptionSpan) {
 	var b strings.Builder
 	var spans []descriptionSpan
@@ -1152,8 +1153,14 @@ func descriptionFileReferenceStub(rawPath, resolvedPath string, size int, vars m
 	b.WriteString("This bead still follows the normal runtime and lifecycle protocol from your startup prompt and current agent prompt, including claiming work, honoring result contracts, checking for follow-on work, and draining only when appropriate.\n\n")
 	b.WriteString("In addition to that protocol, this bead's task-specific instructions come from a formula `description_file` that is too large to inline safely into bead storage.\n\n")
 	b.WriteString("Before you start the task-specific work, you MUST read the file below and treat it as the task prompt for this bead. Do not proceed from memory, ambient skills, or prior workflow knowledge until you have read it.\n\n")
-	fmt.Fprintf(&b, "- Resolved prompt file: `%s`\n", resolvedPath)
-	fmt.Fprintf(&b, "- Original formula description_file: `%s`\n", rawPath)
+	writePathLine := func(format, path string) {
+		start := b.Len()
+		fmt.Fprintf(&b, format, path)
+		spans = append(spans, descriptionSpan{start: start, end: b.Len(), kind: spanPathLine})
+		b.WriteString("\n")
+	}
+	writePathLine("- Resolved prompt file: `%s`", resolvedPath)
+	writePathLine("- Original formula description_file: `%s`", rawPath)
 	fmt.Fprintf(&b, "- Prompt file size: %d bytes\n\n", size)
 	b.WriteString("Treat the file contents as the authoritative task prompt for this bead. It augments the startup/runtime protocol; it does not replace the startup prompt, the current agent prompt, or any bead lifecycle/result-contract instructions already given to you.\n")
 	b.WriteString("Follow the section matching this bead's `gc.step_id` metadata and title, plus any result, closure, lifecycle, or post-close contract sections in that file.\n")
@@ -1174,11 +1181,14 @@ func descriptionFileReferenceStub(rawPath, resolvedPath string, size int, vars m
 	slices.Sort(keys)
 	if len(keys) > 0 {
 		b.WriteString(stubVariablesOpening)
-		bodyStart := b.Len()
 		for _, name := range keys {
-			fmt.Fprintf(&b, "%s=\"{{%s}}\"\n", name, name)
+			start := b.Len()
+			fmt.Fprintf(&b, "%s=\"{{%s}}\"", name, name)
+			if name == packRootVarName {
+				spans = append(spans, descriptionSpan{start: start, end: b.Len(), kind: spanPackRootAssignment})
+			}
+			b.WriteString("\n")
 		}
-		spans = append(spans, descriptionSpan{start: bodyStart, end: b.Len()})
 		b.WriteString(stubVariablesFenceClose)
 	}
 
