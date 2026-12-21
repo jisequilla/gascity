@@ -48,7 +48,7 @@ func TestGeneratedSpans_AuthoredResolvedPromptLineIsRendered(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("want the authored and the generated resolved-prompt line, got %q:\n%s", lines, step.Description)
 	}
-	if want := prefix + "/chosen/assets/forwarded.md"; lines[0] != want {
+	if want := prefix + "/inner/assets/forwarded.md"; lines[0] != want {
 		t.Errorf("authored line = %q, want %q", lines[0], want)
 	}
 	if !strings.Contains(lines[1], promptFile) && !strings.Contains(lines[1], evalSymlinksOr(promptFile)) {
@@ -66,7 +66,7 @@ func TestGeneratedSpans_AuthoredOriginalDescriptionFileLookalikeIsRendered(t *te
 	if len(lines) != 2 {
 		t.Fatalf("want the authored and the generated original-path line, got %q:\n%s", lines, step.Description)
 	}
-	if want := prefix + "/chosen/a.md"; lines[0] != want {
+	if want := prefix + "/inner/a.md"; lines[0] != want {
 		t.Errorf("authored line = %q, want %q", lines[0], want)
 	}
 	if want := prefix + "`" + rawPath + "`"; lines[1] != want {
