@@ -100,8 +100,7 @@ const (
 
 // stubVariablesOpening is the complete contiguous text the parser writes to
 // open a generated Formula Variables block: heading, explanatory sentence and
-// bash fence. It is only written, never matched; descriptionSpan records where
-// the generated body sits.
+// bash fence. It is only written, never matched.
 const stubVariablesOpening = stubVariablesHeader + stubVariablesIntro + stubVariablesFenceOpen
 
 // stubPackRootVariable matches the pack_root entry of a stub's Formula
@@ -343,13 +342,26 @@ func appendResolvedPackAssets(description string, refs []string, resolve func(re
 	return b.String()
 }
 
-// descriptionSpan is a half-open byte range of a step description.
+// spanKind says what generated text a descriptionSpan covers.
+type spanKind uint8
+
+const (
+	// spanPackRootAssignment covers the generated pack_root="..." assignment
+	// of a stub's Formula Variables block. It is the zero value.
+	spanPackRootAssignment spanKind = iota
+	// spanPathLine covers a generated prompt file line of a stub.
+	spanPathLine
+)
+
+// descriptionSpan is a half-open byte range of a step description holding
+// generated stub text of the given kind.
 type descriptionSpan struct {
 	start, end int
+	kind       spanKind
 }
 
 // spanText is a description with the byte ranges of its recorded generated
-// variables bodies. Every edit goes through splice, which moves the ranges by
+// stub text. Every edit goes through splice, which moves the ranges by
 // the output length at each insertion point, so no marker text is inserted
 // into the description and the description is never scanned for a block.
 type spanText struct {
@@ -374,7 +386,7 @@ func (t spanText) splice(matches [][]int, piece func(i int) spanText) spanText {
 		out.WriteString(t.text[last:m[0]])
 		pieces[i] = piece(i)
 		for _, span := range pieces[i].spans {
-			inserted = append(inserted, descriptionSpan{start: out.Len() + span.start, end: out.Len() + span.end})
+			inserted = append(inserted, descriptionSpan{start: out.Len() + span.start, end: out.Len() + span.end, kind: span.kind})
 		}
 		out.WriteString(pieces[i].text)
 		last = m[1]
@@ -400,7 +412,7 @@ func (t spanText) splice(matches [][]int, piece func(i int) spanText) spanText {
 	}
 	spans := make([]descriptionSpan, 0, len(t.spans)+len(inserted))
 	for _, span := range t.spans {
-		spans = append(spans, descriptionSpan{start: move(span.start, false), end: move(span.end, true)})
+		spans = append(spans, descriptionSpan{start: move(span.start, false), end: move(span.end, true), kind: span.kind})
 	}
 	spans = append(spans, inserted...)
 	slices.SortStableFunc(spans, func(a, b descriptionSpan) int { return a.start - b.start })

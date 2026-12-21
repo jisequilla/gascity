@@ -316,7 +316,7 @@ func rebindStubPackRootVariable(stub string, spans []descriptionSpan, vars map[s
 		out.WriteString(stub[last:span.start])
 		start := out.Len()
 		out.WriteString(stubPackRootVariable.ReplaceAllLiteralString(stub[span.start:span.end], assignment))
-		rebound = append(rebound, descriptionSpan{start: start, end: out.Len()})
+		rebound = append(rebound, descriptionSpan{start: start, end: out.Len(), kind: span.kind})
 		last = span.end
 	}
 	out.WriteString(stub[last:])
