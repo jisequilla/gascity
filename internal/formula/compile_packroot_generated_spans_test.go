@@ -223,3 +223,55 @@ func TestGeneratedSpans_ClonedRangesAreIndependent(t *testing.T) {
 		t.Error("clone shares its range slice with the original")
 	}
 }
+
+const (
+	lookalikeResolvedPath = "/p/assets/{{pack_root}}.md"
+	lookalikeGeneratedLn  = "- Resolved prompt file: `" + lookalikeResolvedPath + "`"
+	lookalikeAuthoredLn   = "Example: " + lookalikeResolvedPath + ".bak {{pack_root}}"
+)
+
+func lookalikeStub() spanText {
+	text := lookalikeAuthoredLn + "\n" + lookalikeGeneratedLn + "\n"
+	start := len(lookalikeAuthoredLn) + 1
+	return spanText{text: text, spans: []descriptionSpan{{start: start, end: start + len(lookalikeGeneratedLn), kind: spanPathLine}}}
+}
+
+func TestGeneratedSpans_RenderRendersAuthoredTextMatchingResolvedPath(t *testing.T) {
+	got := substituteOutsideStubPaths(lookalikeStub(), lookalikeResolvedPath, func(v string) string {
+		return strings.ReplaceAll(v, packRootPlaceholder, "/p")
+	})
+	want := "Example: /p/assets//p.md.bak /p\n" + lookalikeGeneratedLn + "\n"
+	if got != want {
+		t.Errorf("rendered description = %q, want %q", got, want)
+	}
+}
+
+func TestGeneratedSpans_ExpansionSubstitutesAuthoredTextMatchingResolvedPath(t *testing.T) {
+	got := substituteSpanTextPreservingPath(lookalikeStub(), lookalikeResolvedPath, func(v spanText) spanText {
+		return v.replaceAllString(packRootPlaceholder, "/inner")
+	})
+	want := "Example: /p/assets//inner.md.bak /inner\n" + lookalikeGeneratedLn + "\n"
+	if got.text != want {
+		t.Errorf("expanded description = %q, want %q", got.text, want)
+	}
+	if len(got.spans) != 1 || got.text[got.spans[0].start:got.spans[0].end] != lookalikeGeneratedLn {
+		t.Errorf("generated line span = %+v, want it to cover %q in %q", got.spans, lookalikeGeneratedLn, got.text)
+	}
+}
+
+func TestGeneratedSpans_TargetDescriptionKeepsGeneratedPathAndExpandsAuthoredLookalike(t *testing.T) {
+	target := &Step{
+		ID:                          "t",
+		Description:                 lookalikeStub().text,
+		StubVariableSpans:           lookalikeStub().spans,
+		DescriptionFileResolvedPath: lookalikeResolvedPath,
+	}
+	tmpl := &Step{Description: "{target.description}"}
+	got, _, _ := substituteExpandedDescription(tmpl, target, map[string]string{"pack_root": "/inner"})
+	if !strings.Contains(got, lookalikeGeneratedLn+"\n") {
+		t.Errorf("generated line changed in %q", got)
+	}
+	if want := "Example: /p/assets//inner.md.bak /inner\n"; !strings.HasPrefix(got, want) {
+		t.Errorf("authored line = %q, want prefix %q", got, want)
+	}
+}

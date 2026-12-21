@@ -252,21 +252,17 @@ func countStepIDs(steps []*Step, counts map[string]int) {
 	}
 }
 
-// substituteDescriptionPreservingPath applies substitute to every description
-// segment except the already-resolved oversized description_file path.
-func substituteDescriptionPreservingPath(description, resolvedPath string, substitute func(string) string) string {
-	return substituteSpanTextPreservingPath(spanText{text: description}, resolvedPath, plainText(substitute)).text
-}
-
-// substituteSpanTextPreservingPath is substituteDescriptionPreservingPath for a
-// description whose recorded ranges move with every edit.
+// substituteSpanTextPreservingPath applies substitute to a description whose
+// recorded ranges move with every edit, keeping the already-resolved
+// oversized description_file path inside the generated prompt file lines out
+// of its reach. The same bytes in authored text are substituted.
 func substituteSpanTextPreservingPath(description spanText, resolvedPath string, substitute func(spanText) spanText) spanText {
 	if resolvedPath == "" {
 		return substitute(description)
 	}
 
 	const token = "\x00gc-description-file-resolved-path\x00"
-	return substitute(description.replaceAllString(resolvedPath, token)).replaceAllString(token, resolvedPath)
+	return substitute(maskPathInStubPathLines(description, resolvedPath, token)).replaceAllString(token, resolvedPath)
 }
 
 // substituteResolvedStubVars resolves both {{name}} values in the generated
@@ -426,7 +422,7 @@ func substituteExpandedDescription(tmpl, target *Step, vars map[string]string) (
 	}
 	targetText := spanText{text: targetDescription, spans: targetSpans}
 	if target.DescriptionFileResolvedPath != "" {
-		targetText = targetText.replaceAllString(target.DescriptionFileResolvedPath, targetPathToken)
+		targetText = maskPathInStubPathLines(targetText, target.DescriptionFileResolvedPath, targetPathToken)
 	}
 
 	description := substituteSpanTextPreservingPath(

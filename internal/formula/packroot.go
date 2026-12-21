@@ -223,22 +223,52 @@ func keepPackRootInStubPathLines(value spanText, substitute func(spanText) spanT
 	return substitute(protected).replaceAllString(token, packRootPlaceholder)
 }
 
-// substituteOutsideStubPaths applies substitute to a description while
-// leaving the recorded generated prompt file lines and the resolved path
-// untouched. A description with no resolved path is no stub and is
-// substituted whole, as is one with no recorded prompt file line.
-func substituteOutsideStubPaths(description spanText, resolvedPath string, substitute func(string) string) string {
+// maskPathInStubPathLines replaces resolvedPath with token inside the recorded
+// generated prompt file lines only. The same bytes in authored text are a
+// different reference and stay visible to a later substitution. A text with
+// no recorded prompt file line has no known generated text, so the path is
+// masked wherever it appears.
+func maskPathInStubPathLines(value spanText, resolvedPath, token string) spanText {
 	if resolvedPath == "" {
-		return substitute(description.text)
+		return value
+	}
+	ranges := pathLineRanges(value.spans, len(value.text))
+	if len(ranges) == 0 {
+		return value.replaceAllString(resolvedPath, token)
+	}
+	var matches [][]int
+	for _, r := range ranges {
+		for from := r[0]; ; {
+			at := strings.Index(value.text[from:r[1]], resolvedPath)
+			if at < 0 {
+				break
+			}
+			matches = append(matches, []int{from + at, from + at + len(resolvedPath)})
+			from += at + len(resolvedPath)
+		}
+	}
+	return value.splice(matches, func(int) spanText { return spanText{text: token} })
+}
+
+// substituteOutsideStubPaths applies substitute to a description while
+// leaving the recorded generated prompt file lines untouched. A description
+// with no recorded prompt file line keeps resolvedPath untouched wherever it
+// appears; authored text is substituted whatever it says.
+func substituteOutsideStubPaths(description spanText, resolvedPath string, substitute func(string) string) string {
+	ranges := pathLineRanges(description.spans, len(description.text))
+	if len(ranges) == 0 {
+		return substituteSpanTextPreservingPath(description, resolvedPath, func(v spanText) spanText {
+			return spanText{text: substitute(v.text)}
+		}).text
 	}
 	var out strings.Builder
 	last := 0
-	for _, r := range pathLineRanges(description.spans, len(description.text)) {
-		out.WriteString(substituteDescriptionPreservingPath(description.text[last:r[0]], resolvedPath, substitute))
+	for _, r := range ranges {
+		out.WriteString(substitute(description.text[last:r[0]]))
 		out.WriteString(description.text[r[0]:r[1]])
 		last = r[1]
 	}
-	out.WriteString(substituteDescriptionPreservingPath(description.text[last:], resolvedPath, substitute))
+	out.WriteString(substitute(description.text[last:]))
 	return out.String()
 }
 
@@ -471,10 +501,4 @@ func (t spanText) replaceFunc(re *regexp.Regexp, replace func(match string) stri
 	return t.splice(matches, func(i int) spanText {
 		return spanText{text: replace(t.text[matches[i][0]:matches[i][1]])}
 	})
-}
-
-// plainText applies a string substitution to a description whose ranges no
-// longer matter and drops them.
-func plainText(substitute func(string) string) func(spanText) spanText {
-	return func(t spanText) spanText { return spanText{text: substitute(t.text)} }
 }
