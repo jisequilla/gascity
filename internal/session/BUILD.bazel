@@ -258,6 +258,7 @@ go_test(
         "submit_poller_env_test.go",
         "submit_poller_identity_unix_test.go",
         "submit_poller_identity_windows_test.go",
+        "submit_poller_reap_test.go",
         "submit_program_settle_test.go",
         "submit_test.go",
         "submit_turn_fence_test.go",

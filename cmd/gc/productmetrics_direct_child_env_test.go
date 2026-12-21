@@ -21,6 +21,13 @@ import (
 
 const productMetricsDirectChildEnvSpyPath = "GC_TEST_PRODUCT_METRICS_DIRECT_CHILD_ENV_SPY_PATH"
 
+// productMetricsDirectChildEnvSpyHoldPath, when set, keeps the spy alive after
+// it records its environment until the named file exists (or a bounded
+// lifetime ends), so a test can observe the child live before it exits.
+const productMetricsDirectChildEnvSpyHoldPath = "GC_TEST_PRODUCT_METRICS_DIRECT_CHILD_ENV_SPY_HOLD_PATH"
+
+const productMetricsDirectChildEnvSpyHoldLimit = 30 * time.Second
+
 var productMetricsDirectChildObservedKeys = []string{
 	execenv.UsageMetricsDisableEnv,
 	"BD_DISABLE_METRICS",
@@ -46,6 +53,15 @@ func maybeRunProductMetricsDirectChildEnvSpy() {
 	if err := os.WriteFile(path, []byte(strings.Join(observed, "\n")+"\n"), 0o600); err != nil {
 		fmt.Fprintf(os.Stderr, "writing direct-child environment spy: %v\n", err) //nolint:errcheck
 		os.Exit(97)
+	}
+	if hold := os.Getenv(productMetricsDirectChildEnvSpyHoldPath); hold != "" {
+		deadline := time.Now().Add(productMetricsDirectChildEnvSpyHoldLimit)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(hold); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 	os.Exit(0)
 }

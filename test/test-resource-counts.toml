@@ -1249,7 +1249,7 @@ tagged = true
 [[count]]
 path = "cmd/gc/productmetrics_direct_child_env_test.go"
 resource = "fixed_sleep"
-calls = 1
+calls = 2
 
 [[count]]
 path = "cmd/gc/productmetrics_private_process_testhook_test.go"
@@ -2405,6 +2405,11 @@ resource = "subprocess"
 calls = 2
 
 [[count]]
+path = "internal/nudgepoller/detach_test.go"
+resource = "subprocess"
+calls = 4
+
+[[count]]
 path = "internal/orders/runtime_helpers_test.go"
 resource = "fixed_sleep"
 calls = 2
@@ -3252,6 +3257,11 @@ calls = 1
 path = "internal/testenv/testenv_test.go"
 resource = "subprocess"
 calls = 4
+
+[[count]]
+path = "internal/testutil/procstate_test.go"
+resource = "subprocess"
+calls = 2
 
 [[count]]
 path = "internal/warmup/warmup_test.go"
