@@ -1,0 +1,225 @@
+package formula
+
+import (
+	"context"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const authoredPathLineWrapper = `
+formula = "wrapper"
+type = "expansion"
+version = 1
+
+[[template]]
+id = "{target}.wrap"
+title = "Wrap"
+description = """
+%s
+{target.description}"""
+`
+
+func authoredLineWrapper(line string) string {
+	return strings.Replace(authoredPathLineWrapper, "%s", line, 1)
+}
+
+const innerPackRoot = `[template.expand_vars]
+pack_root = "/inner"
+`
+
+func linesWithPrefix(description, prefix string) []string {
+	var lines []string
+	for _, line := range strings.Split(description, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func TestGeneratedSpans_AuthoredResolvedPromptLineIsRendered(t *testing.T) {
+	const prefix = "- Resolved prompt file: "
+	step, promptFile := compileForwardedAsset(t, "../assets/forwarded.md",
+		paddedPrompt("run {{pack_root}}/bin/tool\n", descriptionFileInlineMaxBytes+1),
+		authoredLineWrapper(prefix+"{{pack_root}}/assets/forwarded.md"), "", innerPackRoot, chosenVars)
+	lines := linesWithPrefix(step.Description, prefix)
+	if len(lines) != 2 {
+		t.Fatalf("want the authored and the generated resolved-prompt line, got %q:\n%s", lines, step.Description)
+	}
+	if want := prefix + "/chosen/assets/forwarded.md"; lines[0] != want {
+		t.Errorf("authored line = %q, want %q", lines[0], want)
+	}
+	if !strings.Contains(lines[1], promptFile) && !strings.Contains(lines[1], evalSymlinksOr(promptFile)) {
+		t.Errorf("generated line = %q, want the resolved prompt file %q", lines[1], promptFile)
+	}
+}
+
+func TestGeneratedSpans_AuthoredOriginalDescriptionFileLookalikeIsRendered(t *testing.T) {
+	const prefix = "- Original formula description_file: "
+	const rawPath = "../assets/{{pack_root}}.md"
+	step, _ := compileForwardedAsset(t, rawPath,
+		paddedPrompt("run {{pack_root}}/bin/tool\n", descriptionFileInlineMaxBytes+1),
+		authoredLineWrapper(prefix+"{{pack_root}}/a.md"), "", innerPackRoot, chosenVars)
+	lines := linesWithPrefix(step.Description, prefix)
+	if len(lines) != 2 {
+		t.Fatalf("want the authored and the generated original-path line, got %q:\n%s", lines, step.Description)
+	}
+	if want := prefix + "/chosen/a.md"; lines[0] != want {
+		t.Errorf("authored line = %q, want %q", lines[0], want)
+	}
+	if want := prefix + "`" + rawPath + "`"; lines[1] != want {
+		t.Errorf("generated line = %q, want %q", lines[1], want)
+	}
+}
+
+const noteVars = `[steps.expand_vars]
+pack_root = "/chosen"
+note = "sample\npack_root=\"/example\"\nend"
+`
+
+const noteValue = "note=\"sample\npack_root=\"/example\"\nend\"\n"
+
+func TestGeneratedSpans_OtherVariableValueIsNeverRebound(t *testing.T) {
+	cases := map[string]struct {
+		prompt string
+		want   []string
+	}{
+		"stub without a pack_root assignment": {
+			prompt: "use {{note}}\n",
+			want:   []string{"/example"},
+		},
+		"stub with a pack_root assignment": {
+			prompt: "use {{note}} under {{pack_root}}/bin\n",
+			want:   []string{"/example", "/inner"},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			step, _ := compileForwardedAsset(t, "../assets/forwarded.md",
+				paddedPrompt(tc.prompt, descriptionFileInlineMaxBytes+1),
+				nestedWrapperFormula, "", innerPackRoot, noteVars)
+			if !strings.Contains(step.Description, noteValue) {
+				t.Errorf("note value changed, want it to contain %q:\n%s", noteValue, step.Description)
+			}
+			assertPackRootAssignments(t, step, tc.want...)
+		})
+	}
+}
+
+func TestGeneratedSpans_VariableInAssetNameRendersAsStepRoot(t *testing.T) {
+	for _, contract := range []string{"", "graph.v2"} {
+		t.Run("contract="+contract, func(t *testing.T) {
+			enableV2ForTest(t)
+			formulasDir, packDir := packRootCompileFixture(t, contract, "run {{pack_root}}/assets/{{name}}.sh")
+			recipe, err := Compile(context.Background(), "wf", []string{formulasDir}, nil)
+			if err != nil {
+				t.Fatalf("Compile: %v", err)
+			}
+			want := "run " + filepath.Join(packDir, "assets") + "/{{name}}.sh"
+			assertDescriptionWithPack(t, recipeStepByID(t, recipe, "work").Description, want, packDir)
+		})
+	}
+}
+
+func TestGeneratedSpans_StubBuilderRecordsGeneratedLines(t *testing.T) {
+	vars := map[string]*VarDef{"note": {}}
+	cases := map[string]struct {
+		content string
+		want    []string
+	}{
+		"with a pack_root key": {
+			content: "{{pack_root}}",
+			want: []string{
+				"- Resolved prompt file: `/p/prompt.md`",
+				"- Original formula description_file: `../assets/prompt.md`",
+				`pack_root="{{pack_root}}"`,
+			},
+		},
+		"without a pack_root key": {
+			want: []string{
+				"- Resolved prompt file: `/p/prompt.md`",
+				"- Original formula description_file: `../assets/prompt.md`",
+			},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			stub, spans := descriptionFileReferenceStub("../assets/prompt.md", "/p/prompt.md", 9, vars, []byte(tc.content))
+			if got := spanTexts(stub, spans); !slices.Equal(got, tc.want) {
+				t.Errorf("recorded ranges = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGeneratedSpans_StubWithoutVariablesRecordsPathLines(t *testing.T) {
+	stub, spans := descriptionFileReferenceStub("../assets/prompt.md", "/p/prompt.md", 9, nil, nil)
+	want := []string{
+		"- Resolved prompt file: `/p/prompt.md`",
+		"- Original formula description_file: `../assets/prompt.md`",
+	}
+	if got := spanTexts(stub, spans); !slices.Equal(got, want) {
+		t.Errorf("recorded ranges = %q, want %q", got, want)
+	}
+}
+
+func generatedStubStep() *Step {
+	description, spans := descriptionFileReferenceStub("../assets/prompt.md", "/p/prompt.md", 9,
+		map[string]*VarDef{"note": {}, packRootVarName: {}}, nil)
+	return &Step{
+		ID: "stub", Title: "Stub", Description: description,
+		DescriptionFileResolvedPath: "/p/prompt.md", StubVariableSpans: spans,
+	}
+}
+
+func TestGeneratedSpans_RangesStayExactThroughRepeatedForwarding(t *testing.T) {
+	target := generatedStubStep()
+	tmpl := &Step{Description: "{k} {target.description}\nmid {{note}}\n{target.description}"}
+	vars := map[string]string{"k": "a much longer value", "note": "one\ntwo", packRootVarName: "/new"}
+	got, _, spans := substituteExpandedDescription(tmpl, target, vars)
+	want := []string{
+		"- Resolved prompt file: `/p/prompt.md`",
+		"- Original formula description_file: `../assets/prompt.md`",
+		`pack_root="/new"`,
+		"- Resolved prompt file: `/p/prompt.md`",
+		"- Original formula description_file: `../assets/prompt.md`",
+		`pack_root="/new"`,
+	}
+	if texts := spanTexts(got, spans); !slices.Equal(texts, want) {
+		t.Errorf("ranges = %q, want %q", texts, want)
+	}
+}
+
+func TestGeneratedSpans_RangesStayExactThroughLoopIteration(t *testing.T) {
+	body := generatedStubStep()
+	body.Description = "{item} head\n" + body.Description
+	body.StubVariableSpans = shiftSpans(body.StubVariableSpans, len("{item} head\n"))
+	steps, err := expandLoopIteration(&Step{ID: "loop", Loop: &LoopSpec{Body: []*Step{body}}}, 0,
+		map[string]string{"item": "a much longer value"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := steps[0]
+	want := []string{
+		"- Resolved prompt file: `/p/prompt.md`",
+		"- Original formula description_file: `../assets/prompt.md`",
+		`pack_root="{{pack_root}}"`,
+	}
+	if texts := spanTexts(got.Description, got.StubVariableSpans); !slices.Equal(texts, want) {
+		t.Errorf("ranges = %q, want %q", texts, want)
+	}
+}
+
+func TestGeneratedSpans_ClonedRangesAreIndependent(t *testing.T) {
+	original := generatedStubStep()
+	clone := cloneStep(original)
+	if !slices.Equal(clone.StubVariableSpans, original.StubVariableSpans) {
+		t.Fatalf("clone ranges = %v, want %v", clone.StubVariableSpans, original.StubVariableSpans)
+	}
+	clone.StubVariableSpans[0].start = 99
+	if original.StubVariableSpans[0].start == 99 {
+		t.Error("clone shares its range slice with the original")
+	}
+}
