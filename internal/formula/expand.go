@@ -291,36 +291,35 @@ func substituteResolvedStubVars(value spanText, vars map[string]string) spanText
 	return protected
 }
 
-// rebindStubPackRootVariable points the pack_root entry of every recorded
-// generated Formula Variables body of a forwarded stub at the final expansion
-// binding and returns the description with its spans.
-// A body was resolved against the binding of the expansion that built the
-// stub, which an inner expand_vars may override, and a wrapper that repeats
-// {target.description} carries one body per copy. Only the bytes inside the
-// recorded spans change; the description text is never read to find a block,
-// so wrapper text before, between and after the bodies stays byte-identical
-// whatever it contains.
+// rebindStubPackRootVariable points the generated pack_root assignment of every
+// forwarded stub copy at the final expansion binding and returns the
+// description with its spans.
+// An assignment was resolved against the binding of the expansion that built
+// the stub, which an inner expand_vars may override, and a wrapper that
+// repeats {target.description} carries one assignment per copy. Only the bytes
+// inside the recorded assignment ranges change; the description text is never
+// read to find an assignment, so wrapper text and other variables' values stay
+// byte-identical whatever they contain. A stub with no recorded assignment is
+// returned unchanged.
 func rebindStubPackRootVariable(stub string, spans []descriptionSpan, vars map[string]string) (string, []descriptionSpan) {
 	root, ok := vars[packRootVarName]
-	if !ok || len(spans) == 0 {
+	if !ok {
 		return stub, spans
 	}
-	assignment := packRootVarName + `="` + root + `"`
-	var out strings.Builder
-	rebound := make([]descriptionSpan, 0, len(spans))
+	var matches [][]int
 	last := 0
 	for _, span := range spans {
-		if span.start < last || span.end < span.start || span.end > len(stub) {
+		if span.kind != spanPackRootAssignment || span.start < last || span.end < span.start || span.end > len(stub) {
 			continue
 		}
-		out.WriteString(stub[last:span.start])
-		start := out.Len()
-		out.WriteString(stubPackRootVariable.ReplaceAllLiteralString(stub[span.start:span.end], assignment))
-		rebound = append(rebound, descriptionSpan{start: start, end: out.Len(), kind: span.kind})
+		matches = append(matches, []int{span.start, span.end})
 		last = span.end
 	}
-	out.WriteString(stub[last:])
-	return out.String(), rebound
+	assignment := packRootVarName + `="` + root + `"`
+	rebound := spanText{text: stub, spans: spans}.splice(matches, func(int) spanText {
+		return spanText{text: assignment, spans: []descriptionSpan{{start: 0, end: len(assignment), kind: spanPackRootAssignment}}}
+	})
+	return rebound.text, rebound.spans
 }
 
 // substituteSingleBraceVars substitutes {name} placeholders and leaves every

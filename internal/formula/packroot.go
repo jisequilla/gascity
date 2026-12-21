@@ -103,10 +103,6 @@ const (
 // bash fence. It is only written, never matched.
 const stubVariablesOpening = stubVariablesHeader + stubVariablesIntro + stubVariablesFenceOpen
 
-// stubPackRootVariable matches the pack_root entry of a stub's Formula
-// Variables block.
-var stubPackRootVariable = regexp.MustCompile(`(?m)^pack_root=".*"$`)
-
 // packRootAssetRefs returns the distinct <rel> values of every
 // {{pack_root}}/assets/<rel> reference in text, in first-seen order, with
 // trailing sentence punctuation trimmed.
