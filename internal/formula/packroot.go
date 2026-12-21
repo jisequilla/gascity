@@ -226,15 +226,15 @@ func keepPackRootInStubPathLines(value spanText, substitute func(spanText) spanT
 // maskPathInStubPathLines replaces resolvedPath with token inside the recorded
 // generated prompt file lines only. The same bytes in authored text are a
 // different reference and stay visible to a later substitution. A text with
-// no recorded prompt file line has no known generated text, so the path is
-// masked wherever it appears.
+// no recorded prompt file line has no known generated text and is returned
+// unchanged.
 func maskPathInStubPathLines(value spanText, resolvedPath, token string) spanText {
 	if resolvedPath == "" {
 		return value
 	}
 	ranges := pathLineRanges(value.spans, len(value.text))
 	if len(ranges) == 0 {
-		return value.replaceAllString(resolvedPath, token)
+		return value
 	}
 	var matches [][]int
 	for _, r := range ranges {
@@ -252,14 +252,12 @@ func maskPathInStubPathLines(value spanText, resolvedPath, token string) spanTex
 
 // substituteOutsideStubPaths applies substitute to a description while
 // leaving the recorded generated prompt file lines untouched. A description
-// with no recorded prompt file line keeps resolvedPath untouched wherever it
-// appears; authored text is substituted whatever it says.
-func substituteOutsideStubPaths(description spanText, resolvedPath string, substitute func(string) string) string {
+// with no recorded prompt file line is substituted whole; authored text is
+// substituted whatever it says.
+func substituteOutsideStubPaths(description spanText, substitute func(string) string) string {
 	ranges := pathLineRanges(description.spans, len(description.text))
 	if len(ranges) == 0 {
-		return substituteSpanTextPreservingPath(description, resolvedPath, func(v spanText) spanText {
-			return spanText{text: substitute(v.text)}
-		}).text
+		return substitute(description.text)
 	}
 	var out strings.Builder
 	last := 0
@@ -279,7 +277,7 @@ func renderExplicitPackRootSteps(steps []*Step) {
 		}
 		if step.ExplicitPackRoot != nil {
 			root := *step.ExplicitPackRoot
-			step.Description = substituteOutsideStubPaths(spanText{text: step.Description, spans: step.StubVariableSpans}, step.DescriptionFileResolvedPath, func(value string) string {
+			step.Description = substituteOutsideStubPaths(spanText{text: step.Description, spans: step.StubVariableSpans}, func(value string) string {
 				return strings.ReplaceAll(value, packRootPlaceholder, root)
 			})
 			step.StubVariableSpans = nil
@@ -307,7 +305,7 @@ func (p *Parser) renderPackRootSteps(steps []*Step, formulaName string, warn fun
 func (p *Parser) renderPackRootStep(step *Step, formulaName string, warn func(string)) {
 	if step.ExplicitPackRoot != nil {
 		root := *step.ExplicitPackRoot
-		step.Description = substituteOutsideStubPaths(spanText{text: step.Description, spans: step.StubVariableSpans}, step.DescriptionFileResolvedPath, func(value string) string {
+		step.Description = substituteOutsideStubPaths(spanText{text: step.Description, spans: step.StubVariableSpans}, func(value string) string {
 			return strings.ReplaceAll(value, packRootPlaceholder, root)
 		})
 		step.StubVariableSpans = nil
@@ -329,7 +327,7 @@ func (p *Parser) renderPackRootStep(step *Step, formulaName string, warn func(st
 	}
 	const noLayer = "no formula layer ships it"
 
-	step.Description = substituteOutsideStubPaths(spanText{text: step.Description, spans: step.StubVariableSpans}, step.DescriptionFileResolvedPath, func(value string) string {
+	step.Description = substituteOutsideStubPaths(spanText{text: step.Description, spans: step.StubVariableSpans}, func(value string) string {
 		return packRootReference.ReplaceAllStringFunc(value, func(match string) string {
 			sub := packRootReference.FindStringSubmatch(match)
 			if sub[1] == "" {

@@ -2,6 +2,7 @@ package formula
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -237,7 +238,7 @@ func lookalikeStub() spanText {
 }
 
 func TestGeneratedSpans_RenderRendersAuthoredTextMatchingResolvedPath(t *testing.T) {
-	got := substituteOutsideStubPaths(lookalikeStub(), lookalikeResolvedPath, func(v string) string {
+	got := substituteOutsideStubPaths(lookalikeStub(), func(v string) string {
 		return strings.ReplaceAll(v, packRootPlaceholder, "/p")
 	})
 	want := "Example: /p/assets//p.md.bak /p\n" + lookalikeGeneratedLn + "\n"
@@ -274,4 +275,125 @@ func TestGeneratedSpans_TargetDescriptionKeepsGeneratedPathAndExpandsAuthoredLoo
 	if want := "Example: /p/assets//inner.md.bak /inner\n"; !strings.HasPrefix(got, want) {
 		t.Errorf("authored line = %q, want prefix %q", got, want)
 	}
+}
+
+func TestGeneratedSpans_RenderWithoutRecordedRangesSubstitutesWholeDescription(t *testing.T) {
+	stub := lookalikeStub()
+	stub.spans = nil
+	got := substituteOutsideStubPaths(stub, func(v string) string {
+		return strings.ReplaceAll(v, packRootPlaceholder, "/p")
+	})
+	want := "Example: /p/assets//p.md.bak /p\n- Resolved prompt file: `/p/assets//p.md`\n"
+	if got != want {
+		t.Errorf("rendered description = %q, want %q", got, want)
+	}
+}
+
+func TestGeneratedSpans_ExpansionWithoutRecordedRangesLeavesTextUnmasked(t *testing.T) {
+	stub := lookalikeStub()
+	stub.spans = nil
+	got := substituteSpanTextPreservingPath(stub, lookalikeResolvedPath, func(v spanText) spanText {
+		return v.replaceAllString(packRootPlaceholder, "/inner")
+	})
+	want := "Example: /p/assets//inner.md.bak /inner\n- Resolved prompt file: `/p/assets//inner.md`\n"
+	if got.text != want {
+		t.Errorf("expanded description = %q, want %q", got.text, want)
+	}
+}
+
+const lookalikeWrapperTemplate = `
+formula = "wrapper"
+type = "expansion"
+version = 1
+
+[[template]]
+id = "{target}.%s"
+title = "Wrap"
+%sdescription = """
+Example: %s.bak
+{target.description}"""
+%s`
+
+func compileLookalikeStub(t *testing.T, nested bool, wfVars string) (RecipeStep, string) {
+	t.Helper()
+	packDir := evalSymlinksOr(t.TempDir())
+	formulasDir := filepath.Join(packDir, "formulas")
+	promptFile := filepath.Join(packDir, "assets", "{{pack_root}}.md")
+	writePackRootFile(t, promptFile, paddedPrompt("run {{pack_root}}/bin/tool\n", descriptionFileInlineMaxBytes+1))
+	writePackRootFile(t, filepath.Join(formulasDir, "outer.toml"), `
+formula = "outer"
+type = "expansion"
+version = 1
+
+[[template]]
+id = "{target}.run"
+title = "Run"
+expand = "wrapper"
+description_file = "../assets/{{pack_root}}.md"
+`)
+	suffix := ".wrap"
+	if nested {
+		suffix = ".last"
+		writePackRootFile(t, filepath.Join(formulasDir, "wrapper.toml"),
+			fmt.Sprintf(lookalikeWrapperTemplate, "wrap", "expand = \"wrapper2\"\n", promptFile, "\n[template.expand_vars]\npack_root = \"/w\"\n"))
+		writePackRootFile(t, filepath.Join(formulasDir, "wrapper2.toml"), `
+formula = "wrapper2"
+type = "expansion"
+version = 1
+
+[[template]]
+id = "{target}.last"
+title = "Last"
+description = "{target.description}"
+`)
+	} else {
+		writePackRootFile(t, filepath.Join(formulasDir, "wrapper.toml"),
+			fmt.Sprintf(lookalikeWrapperTemplate, "wrap", "", promptFile, ""))
+	}
+	writePackRootFile(t, filepath.Join(formulasDir, "wf.toml"), `
+formula = "wf"
+version = 1
+
+[[steps]]
+id = "over"
+title = "Over"
+expand = "outer"
+`+wfVars)
+	recipe, err := Compile(context.Background(), "wf", []string{formulasDir}, nil)
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	return recipeStepByID(t, recipe, suffix), promptFile
+}
+
+func assertLookalikeRendered(t *testing.T, step RecipeStep, promptFile, wantAuthoredBinding string) {
+	t.Helper()
+	resolvedLine := "- Resolved prompt file: `" + promptFile + "`"
+	if !strings.Contains(step.Description, resolvedLine) {
+		t.Errorf("generated resolved-path line changed, want %s in:\n%s", resolvedLine, step.Description)
+	}
+	originalLine := "- Original formula description_file: `../assets/{{pack_root}}.md`"
+	if !strings.Contains(step.Description, originalLine) {
+		t.Errorf("generated original-path line changed, want %s in:\n%s", originalLine, step.Description)
+	}
+	authored := "Example: " + strings.TrimSuffix(promptFile, "{{pack_root}}.md") + wantAuthoredBinding + ".md.bak"
+	if !strings.Contains(step.Description, authored) {
+		t.Errorf("authored example not rendered as %q in:\n%s", authored, step.Description)
+	}
+}
+
+func TestCompilePackRoot_AuthoredTextRepeatingResolvedPathRendersWithAutomaticRoot(t *testing.T) {
+	step, promptFile := compileLookalikeStub(t, false, "")
+	root := filepath.Dir(filepath.Dir(promptFile))
+	assertLookalikeRendered(t, step, promptFile, root)
+}
+
+func TestCompilePackRoot_AuthoredTextRepeatingResolvedPathRendersWithExplicitBinding(t *testing.T) {
+	step, promptFile := compileLookalikeStub(t, false, chosenVars)
+	assertLookalikeRendered(t, step, promptFile, "/chosen")
+}
+
+func TestCompilePackRoot_AuthoredTextRepeatingResolvedPathRendersThroughSecondWrapper(t *testing.T) {
+	step, promptFile := compileLookalikeStub(t, true, chosenVars)
+	assertLookalikeRendered(t, step, promptFile, "/w")
 }

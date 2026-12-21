@@ -74,6 +74,7 @@ func TestApplyLoops_FixedCount(t *testing.T) {
 // asset shipped under a literal "{i}.md" filename) — mirroring expandStep's
 // identical guard for expansion templates.
 func TestExpandLoopIterationPreservesOversizedDescriptionFileStubPath(t *testing.T) {
+	const resolvedLine = "- Resolved prompt file: `/assets/{i}.md`"
 	step := &Step{
 		ID: "process",
 		Loop: &LoopSpec{
@@ -81,7 +82,8 @@ func TestExpandLoopIterationPreservesOversizedDescriptionFileStubPath(t *testing
 				{
 					ID:                          "task",
 					Title:                       "Process item {i}",
-					Description:                 "iteration {i}: stub referencing /assets/{i}.md",
+					Description:                 "iteration {i}: stub\n" + resolvedLine,
+					StubVariableSpans:           []descriptionSpan{{start: len("iteration {i}: stub\n"), end: len("iteration {i}: stub\n" + resolvedLine), kind: spanPathLine}},
 					DescriptionFileResolvedPath: "/assets/{i}.md",
 				},
 			},
@@ -95,7 +97,7 @@ func TestExpandLoopIterationPreservesOversizedDescriptionFileStubPath(t *testing
 	if len(result) != 1 {
 		t.Fatalf("expected 1 step, got %d", len(result))
 	}
-	if result[0].Description != "iteration 42: stub referencing /assets/{i}.md" {
+	if result[0].Description != "iteration 42: stub\n"+resolvedLine {
 		t.Errorf("Description = %q, want non-path text substituted and only the resolved path preserved (gastownhall/gascity#4860)", result[0].Description)
 	}
 	if result[0].Title != "Process item 42" {
