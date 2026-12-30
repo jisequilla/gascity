@@ -100,17 +100,8 @@ const (
 
 // stubVariablesOpening is the complete contiguous text the parser writes to
 // open a generated Formula Variables block: heading, explanatory sentence and
-// bash fence. It is only written, never matched; descriptionSpan records where
-// the generated body sits.
+// bash fence. It is only written, never matched.
 const stubVariablesOpening = stubVariablesHeader + stubVariablesIntro + stubVariablesFenceOpen
-
-// stubPackRootVariable matches the pack_root entry of a stub's Formula
-// Variables block.
-var stubPackRootVariable = regexp.MustCompile(`(?m)^pack_root=".*"$`)
-
-// stubPathLine matches the two stub lines that name the prompt file. They echo
-// file names, which a render pass must not read as {{pack_root}} references.
-var stubPathLine = regexp.MustCompile("(?m)^- (?:Resolved prompt file|Original formula description_file): .*$")
 
 // packRootAssetRefs returns the distinct <rel> values of every
 // {{pack_root}}/assets/<rel> reference in text, in first-seen order, with
@@ -201,35 +192,82 @@ func (p *Parser) renderPackRootWarned(steps []*Step, formulaName string, vars ma
 	return warnings
 }
 
+// pathLineRanges returns the [start, end) ranges of the recorded generated
+// prompt file lines, ascending and within text. They echo file names, which a
+// render pass must not read as {{pack_root}} references. Ranges of another
+// kind, out of bounds or out of order are ignored.
+func pathLineRanges(spans []descriptionSpan, textLen int) [][]int {
+	var ranges [][]int
+	last := 0
+	for _, span := range spans {
+		if span.kind != spanPathLine || span.start < last || span.end < span.start || span.end > textLen {
+			continue
+		}
+		ranges = append(ranges, []int{span.start, span.end})
+		last = span.end
+	}
+	return ranges
+}
+
 // keepPackRootInStubPathLines applies substitute while leaving {{pack_root}}
-// untouched on the stub's prompt file lines, so a file named after the
-// placeholder keeps its name for the render pass to protect.
+// untouched inside the recorded generated prompt file lines, so a file named
+// after the placeholder keeps its name for the render pass to protect. Text
+// outside those ranges, whatever it says, takes the substitution.
 func keepPackRootInStubPathLines(value spanText, substitute func(spanText) spanText) spanText {
 	const token = "\x00gc-stub-path-pack-root\x00"
-	protected := value.replaceFunc(stubPathLine, func(line string) string {
-		return strings.ReplaceAll(line, packRootPlaceholder, token)
+	matches := pathLineRanges(value.spans, len(value.text))
+	protected := value.splice(matches, func(i int) spanText {
+		line := value.text[matches[i][0]:matches[i][1]]
+		return spanText{text: strings.ReplaceAll(line, packRootPlaceholder, token)}
 	})
 	return substitute(protected).replaceAllString(token, packRootPlaceholder)
 }
 
-// substituteOutsideStubPaths applies substitute to a description while
-// leaving the stub's prompt file lines and the resolved path untouched. A
-// description with no resolved path is no stub and is substituted whole.
-func substituteOutsideStubPaths(description, resolvedPath string, substitute func(string) string) string {
+// maskPathInStubPathLines replaces resolvedPath with token inside the recorded
+// generated prompt file lines only. The same bytes in authored text are a
+// different reference and stay visible to a later substitution. A text with
+// no recorded prompt file line has no known generated text and is returned
+// unchanged.
+func maskPathInStubPathLines(value spanText, resolvedPath, token string) spanText {
 	if resolvedPath == "" {
-		return substitute(description)
+		return value
 	}
-	const tokenFormat = "\x00gc-stub-path-line-%d\x00"
-	var lines []string
-	protected := stubPathLine.ReplaceAllStringFunc(description, func(line string) string {
-		lines = append(lines, line)
-		return fmt.Sprintf(tokenFormat, len(lines)-1)
-	})
-	result := substituteDescriptionPreservingPath(protected, resolvedPath, substitute)
-	for i, line := range lines {
-		result = strings.ReplaceAll(result, fmt.Sprintf(tokenFormat, i), line)
+	ranges := pathLineRanges(value.spans, len(value.text))
+	if len(ranges) == 0 {
+		return value
 	}
-	return result
+	var matches [][]int
+	for _, r := range ranges {
+		for from := r[0]; ; {
+			at := strings.Index(value.text[from:r[1]], resolvedPath)
+			if at < 0 {
+				break
+			}
+			matches = append(matches, []int{from + at, from + at + len(resolvedPath)})
+			from += at + len(resolvedPath)
+		}
+	}
+	return value.splice(matches, func(int) spanText { return spanText{text: token} })
+}
+
+// substituteOutsideStubPaths applies substitute to a description while
+// leaving the recorded generated prompt file lines untouched. A description
+// with no recorded prompt file line is substituted whole; authored text is
+// substituted whatever it says.
+func substituteOutsideStubPaths(description spanText, substitute func(string) string) string {
+	ranges := pathLineRanges(description.spans, len(description.text))
+	if len(ranges) == 0 {
+		return substitute(description.text)
+	}
+	var out strings.Builder
+	last := 0
+	for _, r := range ranges {
+		out.WriteString(substitute(description.text[last:r[0]]))
+		out.WriteString(description.text[r[0]:r[1]])
+		last = r[1]
+	}
+	out.WriteString(substitute(description.text[last:]))
+	return out.String()
 }
 
 func renderExplicitPackRootSteps(steps []*Step) {
@@ -239,7 +277,7 @@ func renderExplicitPackRootSteps(steps []*Step) {
 		}
 		if step.ExplicitPackRoot != nil {
 			root := *step.ExplicitPackRoot
-			step.Description = substituteOutsideStubPaths(step.Description, step.DescriptionFileResolvedPath, func(value string) string {
+			step.Description = substituteOutsideStubPaths(spanText{text: step.Description, spans: step.StubVariableSpans}, func(value string) string {
 				return strings.ReplaceAll(value, packRootPlaceholder, root)
 			})
 			step.StubVariableSpans = nil
@@ -267,7 +305,7 @@ func (p *Parser) renderPackRootSteps(steps []*Step, formulaName string, warn fun
 func (p *Parser) renderPackRootStep(step *Step, formulaName string, warn func(string)) {
 	if step.ExplicitPackRoot != nil {
 		root := *step.ExplicitPackRoot
-		step.Description = substituteOutsideStubPaths(step.Description, step.DescriptionFileResolvedPath, func(value string) string {
+		step.Description = substituteOutsideStubPaths(spanText{text: step.Description, spans: step.StubVariableSpans}, func(value string) string {
 			return strings.ReplaceAll(value, packRootPlaceholder, root)
 		})
 		step.StubVariableSpans = nil
@@ -279,7 +317,6 @@ func (p *Parser) renderPackRootStep(step *Step, formulaName string, warn func(st
 	if !strings.Contains(step.Description, packRootPlaceholder) && !listRefs {
 		return
 	}
-	step.StubVariableSpans = nil
 	warned := map[string]bool{}
 	warnUnresolved := func(ref, reason string) {
 		if warned[ref] {
@@ -290,7 +327,7 @@ func (p *Parser) renderPackRootStep(step *Step, formulaName string, warn func(st
 	}
 	const noLayer = "no formula layer ships it"
 
-	step.Description = substituteOutsideStubPaths(step.Description, step.DescriptionFileResolvedPath, func(value string) string {
+	step.Description = substituteOutsideStubPaths(spanText{text: step.Description, spans: step.StubVariableSpans}, func(value string) string {
 		return packRootReference.ReplaceAllStringFunc(value, func(match string) string {
 			sub := packRootReference.FindStringSubmatch(match)
 			if sub[1] == "" {
@@ -312,6 +349,8 @@ func (p *Parser) renderPackRootStep(step *Step, formulaName string, warn func(st
 			return match
 		})
 	})
+
+	step.StubVariableSpans = nil
 
 	if listRefs {
 		step.PackRootRefs, step.PackRootTail = nil, nil
@@ -343,13 +382,26 @@ func appendResolvedPackAssets(description string, refs []string, resolve func(re
 	return b.String()
 }
 
-// descriptionSpan is a half-open byte range of a step description.
+// spanKind says what generated text a descriptionSpan covers.
+type spanKind uint8
+
+const (
+	// spanPackRootAssignment covers the generated pack_root="..." assignment
+	// of a stub's Formula Variables block. It is the zero value.
+	spanPackRootAssignment spanKind = iota
+	// spanPathLine covers a generated prompt file line of a stub.
+	spanPathLine
+)
+
+// descriptionSpan is a half-open byte range of a step description holding
+// generated stub text of the given kind.
 type descriptionSpan struct {
 	start, end int
+	kind       spanKind
 }
 
 // spanText is a description with the byte ranges of its recorded generated
-// variables bodies. Every edit goes through splice, which moves the ranges by
+// stub text. Every edit goes through splice, which moves the ranges by
 // the output length at each insertion point, so no marker text is inserted
 // into the description and the description is never scanned for a block.
 type spanText struct {
@@ -374,7 +426,7 @@ func (t spanText) splice(matches [][]int, piece func(i int) spanText) spanText {
 		out.WriteString(t.text[last:m[0]])
 		pieces[i] = piece(i)
 		for _, span := range pieces[i].spans {
-			inserted = append(inserted, descriptionSpan{start: out.Len() + span.start, end: out.Len() + span.end})
+			inserted = append(inserted, descriptionSpan{start: out.Len() + span.start, end: out.Len() + span.end, kind: span.kind})
 		}
 		out.WriteString(pieces[i].text)
 		last = m[1]
@@ -400,7 +452,7 @@ func (t spanText) splice(matches [][]int, piece func(i int) spanText) spanText {
 	}
 	spans := make([]descriptionSpan, 0, len(t.spans)+len(inserted))
 	for _, span := range t.spans {
-		spans = append(spans, descriptionSpan{start: move(span.start, false), end: move(span.end, true)})
+		spans = append(spans, descriptionSpan{start: move(span.start, false), end: move(span.end, true), kind: span.kind})
 	}
 	spans = append(spans, inserted...)
 	slices.SortStableFunc(spans, func(a, b descriptionSpan) int { return a.start - b.start })
@@ -447,10 +499,4 @@ func (t spanText) replaceFunc(re *regexp.Regexp, replace func(match string) stri
 	return t.splice(matches, func(i int) spanText {
 		return spanText{text: replace(t.text[matches[i][0]:matches[i][1]])}
 	})
-}
-
-// plainText applies a string substitution to a description whose ranges no
-// longer matter and drops them.
-func plainText(substitute func(string) string) func(spanText) spanText {
-	return func(t spanText) spanText { return spanText{text: substitute(t.text)} }
 }

@@ -503,10 +503,12 @@ func TestApplyExpansionsPreservesOversizedDescriptionFileStubPath(t *testing.T) 
 
 func TestExpandStepPreservesProtectedStubThroughTargetDescription(t *testing.T) {
 	resolvedPath := "/tmp/pack/assets/{audience}.md"
+	description, spans := descriptionFileReferenceStub("../assets/{audience}.md", resolvedPath, 5000, nil, nil)
 	target := &Step{
 		ID:                          "contract",
 		Title:                       "Contract",
-		Description:                 descriptionFileReferenceDescription("../assets/{audience}.md", resolvedPath, 5000, nil, nil),
+		Description:                 description,
+		StubVariableSpans:           spans,
 		DescriptionFileResolvedPath: resolvedPath,
 	}
 
@@ -558,9 +560,11 @@ func TestExpandStepPreservesProtectedStubThroughTargetDescription(t *testing.T) 
 func TestExpandStepPreservesFormulaVarsThroughTargetDescription(t *testing.T) {
 	resolvedPath := "/tmp/pack/assets/{audience}.md"
 	varDefs := map[string]*VarDef{"audience": {}}
+	description, spans := descriptionFileReferenceStub("../assets/{audience}.md", resolvedPath, 5000, varDefs, nil)
 	target := &Step{
 		ID:                          "contract",
-		Description:                 descriptionFileReferenceDescription("../assets/{audience}.md", resolvedPath, 5000, varDefs, nil),
+		Description:                 description,
+		StubVariableSpans:           spans,
 		DescriptionFileResolvedPath: resolvedPath,
 	}
 
