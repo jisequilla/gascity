@@ -69,9 +69,9 @@ func TestContainerCLIToolsRebuildWithPatchedGRPC(t *testing.T) {
 
 func TestAgentImageRebuildsBDAndGCWithPatchedGRPC(t *testing.T) {
 	const (
-		bdSourceRef    = "98652e20e06d6e1f5d20c54533dd5640119f6bc2"
-		bdSourceSHA256 = "071eb3e07796c5b84f47337a5bc8201f045bc5d136c3f6ea041e5ddc91deb319"
-		bdBuild        = "98652e20e06"
+		bdSourceRef    = "46c1415cb778952fc34498d1d4082e5d2ce3b8c6"
+		bdSourceSHA256 = "07df99de40ec7b8d25ddf4ca396cbfd70a9dd8497c3219bdd03b089603e2fbde"
+		bdBuild        = "46c1415cb77"
 		bdBranch       = "HEAD"
 	)
 
@@ -173,6 +173,7 @@ func TestMCPMailImagePinsPatchedPythonDependencies(t *testing.T) {
 		"opentelemetry-api>=1.45.1",
 		"dnspython>=2.9.2",
 		"joserfc>=1.7.5",
+		"docutils>=0.23.1",
 	} {
 		if !strings.Contains(input, want) {
 			t.Errorf("mcp-agent-mail input requirements missing security floor %q", want)
@@ -209,6 +210,7 @@ func TestMCPMailImagePinsPatchedPythonDependencies(t *testing.T) {
 		"opentelemetry-api==1.45.1 \\",
 		"authlib==1.9.1 \\",
 		"dnspython==2.9.2 \\",
+		"docutils==0.23.2 \\",
 		// Lock-only CVE bumps: no input floor, so this pin is their only guard.
 		"bleach==6.4.0 \\",
 		"h2==4.4.1 \\",
@@ -219,6 +221,11 @@ func TestMCPMailImagePinsPatchedPythonDependencies(t *testing.T) {
 		if !strings.Contains(lock, want) {
 			t.Errorf("mcp-agent-mail hashed lock missing patched dependency %q", want)
 		}
+	}
+	// No orjson release fixes PYSEC-2026-4403 and PYSEC-2026-4406. mcp-agent-mail
+	// declares orjson but never imports it, so an override drops it from the lock.
+	if strings.Contains(lock, "\norjson==") {
+		t.Error("mcp-agent-mail hashed lock pins orjson; regenerate it with the override that drops orjson")
 	}
 }
 
